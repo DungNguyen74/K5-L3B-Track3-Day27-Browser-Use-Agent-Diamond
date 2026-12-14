@@ -7,6 +7,6 @@
 
 | Họ tên | Email @vinuni.edu.vn | Mã học viên |
 |---|---|---|
-| Thành viên 1 | | |
+| Nguyễn Tuấn Dũng | 26ai.dungnt16@vinuni.edu.vn | 2A202603859 |
 | Lê Bá Nguyên | 26ai.nguyenlb2@vinuni.edu.vn | 2A202604100 |
 | Nguyễn Đức Hải | 26ai.haind4@vinuni.edu.vn | 2A202603899 |
