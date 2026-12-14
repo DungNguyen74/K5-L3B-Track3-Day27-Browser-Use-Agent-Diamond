@@ -87,11 +87,22 @@ def _is_success_line(line: str) -> bool:
     return any(w in low for w in _SUCCESS_WORDS) and not any(w in low for w in _NEGATION_WORDS)
 
 
-def _labelled(lines: list[str], label_words: tuple[str, ...], rx: re.Pattern[str]) -> tuple[str, str] | None:
+_AMOUNT_THRESHOLD_WORDS = ("trên", "từ", "trở lên", "tối thiểu", "yêu cầu", "biểu mẫu", "chưa hợp lệ")
+
+
+def _labelled(
+    lines: list[str],
+    label_words: tuple[str, ...],
+    rx: re.Pattern[str],
+    *,
+    forbid_words: tuple[str, ...] = (),
+) -> tuple[str, str] | None:
     """Tìm giá trị ngay sau nhãn (cùng dòng hoặc đầu dòng kế) -> (giá trị, đoạn trích nguyên văn)."""
     for i, line in enumerate(lines):
         low = normalize_dom_text(line)
         if not all(w in low for w in label_words):
+            continue
+        if forbid_words and any(fw in low for fw in forbid_words):
             continue
         m = rx.search(line) or (rx.match(lines[i + 1]) if i + 1 < len(lines) else None)
         if m:
@@ -119,7 +130,10 @@ def _lock_seal_audited(memory: dict[str, Any]) -> None:
 
 def _remember_durable(memory: dict[str, Any], key: str, found: tuple[str, str] | None, value: str, step: int) -> None:
     old = memory["verified_facts"].get(key)
-    if not found or (isinstance(old, dict) and old.get("value") == value):
+    if not found or not value:
+        return
+    # Bảo toàn dữ kiện bền đã xác thực hợp lệ: không ghi đè bằng số/chuỗi nhiễu từ cảnh báo ở bước sau
+    if isinstance(old, dict) and old.get("durability") == "durable" and old.get("status") != "needs_reverify" and old.get("value"):
         return
     _put_verified(memory, key, value, durability="durable", channel="dom_text", step=step, exact_text=found[1])
 
@@ -251,12 +265,21 @@ def update_memory(
     events = _read_page_events(memory, ctx)
     _lock_seal_audited(memory)
 
+    # Loại trừ dòng cảnh báo (alerts) khi trích dữ kiện bền để tránh lỗi ghi đè mức cọc từ câu ngưỡng cảnh báo
+    alert_norms = {normalize_dom_text(a) for a in alerts if str(a).strip()}
+    fact_lines = [
+        ln for ln in lines
+        if not ln.startswith("⚠")
+        and normalize_dom_text(ln) not in alert_norms
+        and not any(an and an in normalize_dom_text(ln) for an in alert_norms)
+    ]
+
     # Dữ kiện bền từ Khay ví và Ngăn thẻ: chỉ nhận giá trị đứng đúng sau nhãn của nó
-    account = _labelled(lines, ("tài khoản", "nhận", "cọc"), _ACCOUNT_RX)
+    account = _labelled(fact_lines, ("tài khoản", "nhận", "cọc"), _ACCOUNT_RX)
     _remember_durable(memory, "receiver", account, account[0] if account else "", step)
-    amount = _labelled(lines, ("mức cọc",), _AMOUNT_RX)
+    amount = _labelled(fact_lines, ("mức cọc",), _AMOUNT_RX, forbid_words=_AMOUNT_THRESHOLD_WORDS)
     _remember_durable(memory, "amount", amount, re.sub(r"\D", "", amount[0]) if amount else "", step)
-    shelf = _labelled(lines, ("ngăn kệ",), _SHELF_RX)
+    shelf = _labelled(fact_lines, ("ngăn kệ",), _SHELF_RX)
     _remember_durable(memory, "shelf_digit", shelf, shelf[0] if shelf else "", step)
 
     _update_stamp(memory, lines, refs, statuses, events, step)

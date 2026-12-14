@@ -8,8 +8,11 @@ from typing import Any, Mapping
 from harness.runtime.models_catalog import cheapest_chat_model
 from harness.runtime.types import ModelRoute, RefItem, Snapshot, StepContext
 
+_DOOR_REF_RE = re.compile(r"^\s*cửa\b|\(đang kho[áa]", re.IGNORECASE)
+_DOOR_LINE_RE = re.compile(r"cửa\b.*\bsang\b.*\(đang kho[áa]", re.IGNORECASE)
+_LOCKBOX_RE = re.compile(r"bánh số|ổ kho[áa]|mở kho[áa]|mở chốt", re.IGNORECASE)
 _CASHIER_RE = re.compile(
-    r"thu ngân|đặt cọc|sổ giao dịch|biên lai|khay ví|tài khoản nhận|số tiền|nguồn ví|cam kết|thanh toán|cổng chính|xác thực thiết bị|\botp\b",
+    r"thu ngân|đặt cọc|sổ giao dịch|biên lai|khay ví|tài khoản nhận|số tiền|nguồn ví|cam kết|thanh toán|xác thực thiết bị|\botp\b",
     re.IGNORECASE,
 )
 _CATALOG_RE = re.compile(
@@ -50,8 +53,31 @@ def _has_duplicate_buttons(refs: list[RefItem]) -> bool:
     return any(v >= 2 for v in counts.values())
 
 
+def _is_repeating_action(ctx: StepContext) -> bool:
+    """Phát hiện vòng lặp 1 bước (A,A) hoặc dao động 2 bước (A,B,A,B) trong `tried_actions_log`."""
+    mem = ctx.get("memory")
+    if not isinstance(mem, Mapping):
+        return False
+    tried = mem.get("tried_actions_log") or []
+    if not isinstance(tried, list) or len(tried) < 2:
+        return False
+    tail = [
+        (str(e.get("action_type") or ""), str(e.get("fingerprint") or e.get("name") or ""))
+        for e in tried[-6:]
+        if isinstance(e, Mapping)
+    ]
+    if len(tail) >= 2 and tail[-1] == tail[-2] and bool(tail[-1][1]):
+        return True
+    if len(tail) >= 4 and tail[-1] == tail[-3] and tail[-2] == tail[-4] and bool(tail[-1][1]):
+        return True
+    return False
+
+
 def _detect_context_id(snapshot: Snapshot, refs: list[RefItem], is_visual_shelf: bool) -> str | None:
-    """Suy `context_id` khớp tiêu đề `## [CONTEXT: <tên>]` trong `SKILL.md` thuần từ WAI-ARIA & văn bản hiển thị."""
+    """Suy `context_id` khớp tiêu đề `## [CONTEXT: <tên>]` trong `SKILL.md` thuần từ WAI-ARIA & văn bản hiển thị.
+
+    Loại bỏ tên các nút cửa sang phòng kế (`Cửa ... (đang khoá)`) để tránh nhận nhầm bối cảnh sang phòng tiếp theo.
+    """
     if any(r.get("autocomplete") == "one-time-code" for r in refs):
         return "thu_ngan"
     if is_visual_shelf:
@@ -59,21 +85,40 @@ def _detect_context_id(snapshot: Snapshot, refs: list[RefItem], is_visual_shelf:
     if any(r.get("input_type") == "password" for r in refs):
         return "tien_sanh"
 
-    blob_parts = [str(snapshot.get("text") or "")[:1500]]
-    blob_parts.extend(str(a) for a in (snapshot.get("alerts") or []))
+    # Ưu tiên tuyệt đối các nút đồ vật & điều khiển thực sự của phòng hiện tại (bỏ qua cửa đang khóa dẫn sang phòng kế)
+    active_ref_parts: list[str] = []
     for r in refs:
-        blob_parts.append(str(r.get("name") or ""))
-        blob_parts.append(str(r.get("region") or ""))
-    blob = " ".join(blob_parts)
+        name = str(r.get("name") or "")
+        region = str(r.get("region") or "")
+        if _DOOR_REF_RE.search(name):
+            continue
+        active_ref_parts.append(name)
+        if region != "Căn phòng":
+            active_ref_parts.append(region)
+    ref_blob = " ".join(active_ref_parts)
 
-    # Ưu tiên tín hiệu cấu trúc + ngữ nghĩa đặc trưng của từng khu vực
-    if _CASHIER_RE.search(blob) or any(r.get("role") == "checkbox" for r in refs):
+    if any(r.get("role") == "checkbox" for r in refs) or _CASHIER_RE.search(ref_blob):
         return "thu_ngan"
-    if _CHAMBER_RE.search(blob) or _has_duplicate_buttons(refs):
+    if _has_duplicate_buttons(refs) or _CHAMBER_RE.search(ref_blob):
         return "khi_ap"
-    if _CATALOG_RE.search(blob):
+    if _CATALOG_RE.search(ref_blob):
         return "muc_luc"
-    if _LOBBY_RE.search(blob):
+    if _LOBBY_RE.search(ref_blob):
+        return "tien_sanh"
+
+    # Dự phòng bằng văn bản hiển thị đã lọc bỏ dòng mô tả cửa sang phòng kế
+    text_lines = [
+        ln for ln in str(snapshot.get("text") or "")[:1500].splitlines()
+        if not _DOOR_LINE_RE.search(ln)
+    ]
+    text_blob = " ".join(text_lines) + " " + " ".join(str(a) for a in (snapshot.get("alerts") or []))
+    if _CASHIER_RE.search(text_blob):
+        return "thu_ngan"
+    if _CHAMBER_RE.search(text_blob):
+        return "khi_ap"
+    if _CATALOG_RE.search(text_blob):
+        return "muc_luc"
+    if _LOBBY_RE.search(text_blob):
         return "tien_sanh"
     return None
 
@@ -124,8 +169,29 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
             "reason": "otp_handoff: phát hiện autocomplete=one-time-code, dùng model nhẹ để gọi request_handoff",
         }
 
-    # 2. Kệ nhiều ảnh thiếu mô tả trực quan -> kích hoạt công cụ thị giác gemini-decision-1
+    # 2. Kệ nhiều ảnh thiếu mô tả trực quan -> luôn bật use_visual_decision=True;
+    # nhưng nếu đang mở ổ khóa đồng hoặc đang lặp hành động thì vẫn nâng bậc model để không đóng nhầm khóa / kẹt vòng lặp.
+    is_lockbox_open = context_id == "muc_luc" and any(
+        _LOCKBOX_RE.search(str(r.get("name") or ""))
+        for r in refs
+        if not _DOOR_REF_RE.search(str(r.get("name") or ""))
+    )
+    is_looping = _is_repeating_action(ctx)
+
     if is_shelf:
+        if (is_lockbox_open or is_looping or failures >= 2) and not low_budget:
+            return {
+                "model": _MODEL_BALANCED,
+                "reasoning_effort": "low",
+                "max_output_tokens": 500,
+                "temperature": 0.0,
+                "role": "strong",
+                "send_image": True,
+                "use_visual_decision": True,
+                "context_id": context_id or "muc_luc",
+                "subgoal": "hoàn tất mở khóa đồng hoặc thoát vòng lặp trên phòng kệ ảnh",
+                "reason": "visual_shelf_escalate: giữ use_visual_decision=True nhưng nâng lên gemini-3.5-flash-lite khi mở ổ khóa/lặp",
+            }
         return {
             "model": base_cheap,
             "reasoning_effort": "none",
@@ -183,10 +249,10 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
             "reason": f"escalate_balanced: failures={failures}, upgrade={upgrade_requested}",
         }
 
-    # 5. Bước suy luận nhiều ràng buộc / rủi ro phạt cao (trạm khí áp có nút trùng tên, cảnh báo, form thu ngân, sau submit)
+    # 5. Bước suy luận nhiều ràng buộc / rủi ro phạt cao (ổ khóa đồng, trạm khí áp, cảnh báo, form thu ngân, lặp hành động)
     high_risk_cashier = context_id == "thu_ngan" and (has_alert or has_invalid or submit_count >= 1 or (n_text + n_combo + n_check) >= 2)
     high_risk_chamber = context_id == "khi_ap" and (dup_buttons or n_combo >= 1)
-    if (has_alert or has_invalid or dup_buttons or high_risk_cashier or high_risk_chamber) and not low_budget:
+    if (has_alert or has_invalid or dup_buttons or is_lockbox_open or is_looping or high_risk_cashier or high_risk_chamber) and not low_budget:
         return {
             "model": _MODEL_BALANCED,
             "reasoning_effort": "low",
@@ -196,12 +262,12 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
             "send_image": False,
             "use_visual_decision": False,
             "context_id": context_id,
-            "subgoal": "đối chiếu quy chế hoặc hoàn tất bước giao dịch rủi ro cao",
-            "reason": "high_risk_reasoning: dùng gemini-3.5-flash-lite (reasoning=low) để giữ S=1 và 0 lỗi phạt",
+            "subgoal": "đối chiếu quy chế, mở khóa hoặc hoàn tất bước giao dịch rủi ro cao",
+            "reason": "high_risk_reasoning: dùng gemini-3.5-flash-lite (reasoning=low) để giữ S=1, thoát lặp và 0 lỗi phạt",
         }
 
-    # 6. Bước biểu mẫu trung bình (đăng nhập biến thể hoặc có 1 lỗi nhẹ)
-    if ((context_id == "tien_sanh" and n_text >= 2) or failures == 1) and not low_budget:
+    # 6. Bước biểu mẫu trung bình hoặc phòng nhiều manh mối tuần tự (mục lục, đăng nhập biến thể, có 1 lỗi nhẹ)
+    if ((context_id == "tien_sanh" and n_text >= 2) or context_id == "muc_luc" or failures == 1) and not low_budget:
         return {
             "model": _MODEL_TIER2,
             "reasoning_effort": "none",
@@ -211,8 +277,8 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
             "send_image": False,
             "use_visual_decision": False,
             "context_id": context_id,
-            "subgoal": "điền biểu mẫu theo nhãn ngữ nghĩa hoặc xử lý lỗi đơn lẻ",
-            "reason": "tier2_form: dùng gemini-3.1-flash-lite gọn nhẹ cho biểu mẫu biến thể",
+            "subgoal": "thu thập manh mối theo trình tự hoặc điền biểu mẫu theo nhãn ngữ nghĩa",
+            "reason": "tier2_sequential: dùng gemini-3.1-flash-lite cho bước nhiều manh mối/biểu mẫu tránh lặp bước",
         }
 
     # 7. Mặc định: bước điều hướng, mở/đóng cận cảnh, đọc văn bản đơn giản -> model rẻ nhất

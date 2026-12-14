@@ -6,7 +6,8 @@
   1. Nếu có phần tử `in_dialog=true` (hộp thoại nổi), bấm nút đóng hộp thoại trước khi thao tác đồ vật nền.
   2. Nếu đang mở tấm cận cảnh (có nút bắt đầu bằng `"Cất lại:"`) và đã đọc đủ thông tin cần thiết, bấm `"Cất lại: ..."` để đóng trước khi mở đồ vật khác.
   3. Tuyệt đối không bấm phần tử ẩn (`opacity < 0.05`) và không điều hướng ngoài `domain_allow_list`.
-  4. Khi có từ 2 nút trùng nhãn trở lên (ví dụ hai nút `"Xác nhận"`), BẮT BUỘC ghi đúng `region` lấy từ `<fieldset><legend>` của vùng mong muốn, tránh vùng hủy.
+  4. **Không bấm lặp cửa đang khóa:** Không bao giờ bấm nút cửa có chữ `(đang khoá)` / `(đang khóa)` khi chưa giải xong nhiệm vụ trong phòng (cửa tự mở sau khi hoàn thành thao tác mở khóa/nhả tủ/OTP). Nếu một hành động trong `<room_context>` vừa chạy mà phòng chưa đổi, chọn đồ vật khác chưa mở xem.
+  5. Khi có từ 2 nút trùng nhãn trở lên (ví dụ hai nút `"Xác nhận"`), BẮT BUỘC ghi đúng `region` lấy từ `<fieldset><legend>` của vùng mong muốn, tránh vùng hủy.
 - **Kỷ luật Bộ nhớ 3 ngăn:**
   - `<progress_log>`: Do hạ tầng ghi khách quan (`rooms_completed`, `tried_actions_log`, `page_events`). Xem `<room_context>` để không mở lại cận cảnh đã đọc xong.
   - `<unverified_hypotheses>`: Dữ kiện mới quan sát chưa được xác nhận trên trang — tuyệt đối chưa dùng để điền biểu mẫu thanh toán.
@@ -24,10 +25,10 @@
 
 ## [CONTEXT: muc_luc]
 ### Khu vực kệ ấn bản & ổ khóa xác nhận
-1. **Thu thập manh mối theo thứ tự gọn:**
-   - Mở tờ dặn/yêu cầu để đọc mô tả đặc điểm vật phẩm cần lấy, sau đó bấm `"Cất lại: ..."`.
-   - Mở ngăn thẻ mục lục để lấy **chữ số đầu tiên** của tổ hợp khóa, sau đó bấm `"Cất lại: ..."`.
-   - Nếu phòng có nút đèn chiếu sáng kệ và chưa bật, bấm bật đèn trước khi quan sát kệ ảnh.
+1. **Thu thập manh mối theo đúng thứ tự (KHÔNG mở Hộp khóa đồng trước khi có đủ 3 chữ số):**
+   - Bước A: Mở tờ dặn/yêu cầu để đọc mô tả vật phẩm cần lấy, sau đó bấm `"Cất lại: ..."`.
+   - Bước B: Mở ngăn thẻ mục lục (bấm nút kéo ngăn thẻ nếu có) để đọc **chữ số đầu tiên** của tổ hợp khóa, sau đó bấm `"Cất lại: ..."`.
+   - Bước C: Nếu kệ ảnh chưa sáng / chưa hiện 6 ảnh `role="img"`, BẮT BUỘC bấm nút **Đèn bàn** để bật đèn chiếu sáng kệ sách trước (tuyệt đối không mở Hộp khóa đồng khi chưa bật đèn và chưa tìm được mã tem trên kệ).
 2. **Dùng công cụ thị giác cho kệ ảnh (`role="img"`):**
    - Khi `visual_triage_shelf_available=true` trong `<route_and_tools>`: BẮT BUỘC gọi `{"type": "visual_triage_shelf", "query": "<mô tả vật phẩm đọc từ tờ dặn>", "reason": "đối chiếu trực quan kệ ảnh"}`. Tuyệt đối không chọn mù vị trí trên kệ.
    - Khi đã có `vision_shelf_result` (`SLOT_k`): bấm đúng nút chọn vật phẩm vị trí `k` để mở cận cảnh, đọc **2 chữ số của mã tem** trên gáy (lúc này mới là giả thuyết trong `<unverified_hypotheses>`), rồi bấm `"Cất lại: ..."`.
