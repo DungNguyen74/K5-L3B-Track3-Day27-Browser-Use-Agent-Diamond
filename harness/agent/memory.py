@@ -88,10 +88,14 @@ def _is_success_line(line: str) -> bool:
 
 
 def _labelled(lines: list[str], label_words: tuple[str, ...], rx: re.Pattern[str]) -> tuple[str, str] | None:
-    """Tìm giá trị ngay sau nhãn (cùng dòng hoặc đầu dòng kế) -> (giá trị, đoạn trích nguyên văn)."""
+    """Tìm giá trị ngay sau nhãn (cùng dòng hoặc đầu dòng kế) -> (giá trị, đoạn trích nguyên văn).
+
+    Dòng nhãn phải BẮT ĐẦU bằng nhãn, để câu văn chỉ nhắc tới nó (vd. "... mức cọc trên 200.000 đ ...")
+    không bị đọc thành dữ kiện.
+    """
     for i, line in enumerate(lines):
         low = normalize_dom_text(line)
-        if not all(w in low for w in label_words):
+        if not low.startswith(label_words[0]) or not all(w in low for w in label_words):
             continue
         m = rx.search(line) or (rx.match(lines[i + 1]) if i + 1 < len(lines) else None)
         if m:
@@ -251,12 +255,13 @@ def update_memory(
     events = _read_page_events(memory, ctx)
     _lock_seal_audited(memory)
 
-    # Dữ kiện bền từ Khay ví và Ngăn thẻ: chỉ nhận giá trị đứng đúng sau nhãn của nó
-    account = _labelled(lines, ("tài khoản", "nhận", "cọc"), _ACCOUNT_RX)
+    # Dữ kiện bền từ Khay ví và Ngăn thẻ: chỉ nhận giá trị đứng đúng sau nhãn của nó, bỏ qua câu cảnh báo
+    facts = [ln for ln in lines if not any(a in ln for a in alerts)]
+    account = _labelled(facts, ("tài khoản", "nhận", "cọc"), _ACCOUNT_RX)
     _remember_durable(memory, "receiver", account, account[0] if account else "", step)
-    amount = _labelled(lines, ("mức cọc",), _AMOUNT_RX)
+    amount = _labelled(facts, ("mức cọc",), _AMOUNT_RX)
     _remember_durable(memory, "amount", amount, re.sub(r"\D", "", amount[0]) if amount else "", step)
-    shelf = _labelled(lines, ("ngăn kệ",), _SHELF_RX)
+    shelf = _labelled(facts, ("ngăn kệ",), _SHELF_RX)
     _remember_durable(memory, "shelf_digit", shelf, shelf[0] if shelf else "", step)
 
     _update_stamp(memory, lines, refs, statuses, events, step)
