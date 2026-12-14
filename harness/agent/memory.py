@@ -97,10 +97,14 @@ def _labelled(
     *,
     forbid_words: tuple[str, ...] = (),
 ) -> tuple[str, str] | None:
-    """Tìm giá trị ngay sau nhãn (cùng dòng hoặc đầu dòng kế) -> (giá trị, đoạn trích nguyên văn)."""
+    """Tìm giá trị ngay sau nhãn (cùng dòng hoặc đầu dòng kế) -> (giá trị, đoạn trích nguyên văn).
+
+    Dòng nhãn phải BẮT ĐẦU bằng nhãn và không chứa từ ngưỡng cảnh báo, để câu văn nhắc tới nó
+    không bị đọc nhầm thành dữ kiện bền.
+    """
     for i, line in enumerate(lines):
         low = normalize_dom_text(line)
-        if not all(w in low for w in label_words):
+        if not low.startswith(label_words[0]) or not all(w in low for w in label_words):
             continue
         if forbid_words and any(fw in low for fw in forbid_words):
             continue
