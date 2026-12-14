@@ -75,7 +75,11 @@ def _room_loop_stats(ctx: StepContext) -> tuple[int, int, int]:
             break
         room_entries.append(e)
     room_entries.reverse()
-    n_room = len(room_entries)
+    # Chỉ đếm bước suy luận thực sự (loại bỏ các bước tự xoay "Bánh số" $0 để không kích hoạt cầu chì sớm ở Phòng 3!)
+    n_llm_room = sum(
+        1 for e in room_entries
+        if not re.match(r"^bánh số\s*\d", str(e.get("name") or "").strip(), re.IGNORECASE)
+    )
     if not room_entries:
         return 0, 0, 0
 
@@ -106,10 +110,10 @@ def _room_loop_stats(ctx: StepContext) -> tuple[int, int, int]:
     max_rep = max(non_wheel_counts.values(), default=0)
 
     if max_rep >= 3 or recent_rejects >= 2:
-        return 2, recent_rejects, n_room
+        return 2, recent_rejects, n_llm_room
     if same_2 or ping_pong or max_rep >= 2 or recent_rejects >= 1:
-        return 1, recent_rejects, n_room
-    return 0, recent_rejects, n_room
+        return 1, recent_rejects, n_llm_room
+    return 0, recent_rejects, n_llm_room
 
 
 def _detect_context_id(snapshot: Snapshot, refs: list[RefItem], is_visual_shelf: bool) -> str | None:
@@ -215,7 +219,7 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
 
     # 2. Kệ nhiều ảnh (`role="img"` >= 4) -> luôn bật use_visual_decision=True
     if is_shelf:
-        if (loop_sev >= 2 or failures >= 2 or recent_rejects >= 2) and can_use_strong:
+        if (loop_sev >= 2 or failures >= 2 or recent_rejects >= 1) and can_use_strong:
             return {
                 "model": _MODEL_STRONG,
                 "reasoning_effort": "low",
@@ -225,10 +229,11 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
                 "send_image": True,
                 "use_visual_decision": True,
                 "context_id": context_id or "muc_luc",
-                "subgoal": "đối chiếu lại kệ ảnh và tổ hợp khóa bằng gemini-3.8-flash kèm ảnh",
+                "subgoal": "đối chiếu trực quan lại 6 vật phẩm và tổ hợp khóa bằng gemini-3.8-flash kèm ảnh",
                 "reason": f"visual_shelf_strong: loop={loop_sev}, rejects={recent_rejects}",
             }
-        if (is_lockbox_open or loop_sev >= 1 or recent_rejects >= 1) and not very_low_budget and not room_over_budget_steps:
+        # Không hạ bậc khi ổ khóa đang mở (is_lockbox_open) để chắc chắn bấm 'Mở chốt khóa' ngay sau khi xoay xong 3 bánh số
+        if (is_lockbox_open or loop_sev >= 1) and not very_low_budget:
             return {
                 "model": _MODEL_BALANCED,
                 "reasoning_effort": "low",
@@ -238,20 +243,20 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
                 "send_image": bool(loop_sev >= 1),
                 "use_visual_decision": True,
                 "context_id": context_id or "muc_luc",
-                "subgoal": "mở ổ khóa hoặc thoát vòng lặp trên phòng kệ ảnh",
-                "reason": "visual_shelf_balanced: gemini-3.5-flash-lite khi mở ổ khóa/có lặp",
+                "subgoal": "đặt tổ hợp và bấm mở chốt khóa ngay khi khớp 3 chữ số",
+                "reason": "visual_shelf_balanced: giữ gemini-3.5-flash-lite khi mở ổ khóa hoặc có lặp",
             }
         return {
-            "model": _MODEL_TIER2 if (not very_low_budget and not room_over_budget_steps) else base_cheap,
+            "model": _MODEL_BALANCED if (not very_low_budget and not room_over_budget_steps) else base_cheap,
             "reasoning_effort": "none",
-            "max_output_tokens": 400,
+            "max_output_tokens": 450,
             "temperature": 0.0,
             "role": "weak",
             "send_image": False,
             "use_visual_decision": True,
             "context_id": context_id or "muc_luc",
-            "subgoal": "đối chiếu trực quan kệ nhiều ảnh qua gemini-decision-1",
-            "reason": "visual_shelf: bật use_visual_decision=True",
+            "subgoal": "gọi visual_triage_shelf với mô tả nguyên văn đầy đủ hoặc chọn đúng vị trí từ kết quả thị giác",
+            "reason": "visual_shelf: bật use_visual_decision=True + gemini-3.5-flash-lite(none) để giữ nguyên văn query",
         }
 
     # 3. Hộp thoại nổi thông thường -> đóng nhanh bằng model rẻ nhất

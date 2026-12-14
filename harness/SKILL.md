@@ -34,7 +34,7 @@
    - Khi có `vision_shelf_result` (`SLOT_k`): bấm nút chọn vật phẩm vị trí `k`, đọc kỹ mã định danh/tem (2 chữ số cuối hoặc mã quy định trên cận cảnh), rồi đóng cận cảnh.
 3. **Mở ổ khóa & xử lý khi mã bị từ chối:**
    - Đọc kỹ quy tắc ghép mã trên trang (thường là `[chữ số ngăn thẻ] + [2 chữ số mã vật phẩm]`, hoặc quy tắc riêng ghi trong phòng).
-   - Mở hộp khóa, gọi `{"type": "set_lock_wheels", "code": "<3 chữ số>", "reason": "..."}`, rồi bấm nút mở khóa.
+   - Mở hộp khóa, gọi `{"type": "set_lock_wheels", "code": "<3 chữ số>", "reason": "..."}`. **Ngay khi `brass_lock_wheels_current` trong `<route_and_tools>` đã khớp đúng 3 chữ số mục tiêu, BẮT BUỘC bấm ngay nút `Mở chốt khóa...` / `Mở khóa...` — TUYỆT ĐỐI KHÔNG bấm `Cất lại:` trước khi bấm mở chốt.**
    - **Nếu mã bị trang từ chối (tuyệt đối không đoán mò quá 2 lần để tránh phạt `M1_UNLOCK_FAIL`):** Kiểm tra lại xem đã đọc đủ mọi manh mối chưa, hoặc đối chiếu ảnh chụp màn hình 6 vật phẩm xem có vật phẩm nào khác khớp sát mô tả hơn (nhất là điều kiện phủ định), mở cận cảnh vật phẩm đó để lấy đúng mã rồi mới thử lại.
 
 ## [CONTEXT: khi_ap]

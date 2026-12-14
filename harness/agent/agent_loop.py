@@ -275,14 +275,12 @@ def run_agent_step(
     action = _sanitize_and_enrich_action(snapshot, action)
 
     # Nhánh 2: Hội đồng kiểm chứng chéo Đa Model (Critic -> Synthesizer)
-    # Chỉ kích hoạt ở 3 thao tác không hoàn tác / rủi ro phạt cao và khi ngân sách còn dồi dào (>= $0.10)
+    # Chỉ kích hoạt ở 2 thao tác bấm không hoàn tác rủi ro phạt cao và khi ngân sách còn dồi dào (>= $0.10)
     item = _find_ref(refs, str(action.get("ref") or ""))
     critic_kind = ""
     if calls_used == 1 and "call_decision" in llm_tools and budget_left >= 0.10:
         if _is_duplicate_button_target(refs, action) or _is_high_risk_payment_click(snapshot, ctx, action, item):
             critic_kind = "irreversible_click"
-        elif action.get("type") == "set_lock_wheels":
-            critic_kind = "lock_wheels"
 
     if critic_kind:
         verify_prompt, choices = _critic_question(critic_kind, action, snapshot, ctx, user_text)
