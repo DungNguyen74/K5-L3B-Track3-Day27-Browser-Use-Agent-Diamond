@@ -1,4 +1,4 @@
-"""Mô-đun [4] — Định tuyến đa tầng 5 model Gemini + thị giác + chống lặp đa chu kỳ (`harness/agent/router.py`)."""
+"""Mô-đun [4] — Định tuyến đa tầng 5 model Gemini có cầu chì chi phí/thời gian theo phòng (`harness/agent/router.py`)."""
 from __future__ import annotations
 
 import re
@@ -34,7 +34,6 @@ _MODEL_CHEAP = "gemini-2.5-flash-lite"
 _MODEL_TIER2 = "gemini-3.1-flash-lite"
 _MODEL_BALANCED = "gemini-3.5-flash-lite"
 _MODEL_STRONG = "gemini-3.8-flash"
-_MODEL_APEX = "gemini-4-hydrogen"
 
 
 def _is_visual_shelf(refs: list[RefItem]) -> bool:
@@ -55,31 +54,30 @@ def _has_duplicate_buttons(refs: list[RefItem]) -> bool:
     return any(v >= 2 for v in counts.values())
 
 
-def _loop_and_reject_severity(ctx: StepContext) -> tuple[int, int]:
-    """Đo mức độ kẹt/lặp đa chu kỳ (0..3) và số lần bị từ chối gần đây từ `tried_actions_log`.
+def _room_loop_stats(ctx: StepContext) -> tuple[int, int, int]:
+    """Trả `(loop_severity 0..2, recent_rejects, room_actions_count)` từ `tried_actions_log`.
 
-    Bắt được cả lặp 1 bước (A,A), dao động 2 bước (A,B,A,B) lẫn chu kỳ mở-đóng nhiều đồ vật (3-12 bước).
     Tuyệt đối không dùng `screen_index` hay so sánh `step_index`.
     """
     mem = ctx.get("memory")
     if not isinstance(mem, Mapping):
-        return 0, 0
+        return 0, 0, 0
     tried = mem.get("tried_actions_log") or []
     if not isinstance(tried, list) or not tried:
-        return 0, 0
+        return 0, 0, 0
 
-    # Chỉ xét các hành động trong phòng hiện tại (cùng nhãn room với mục cuối)
     last_room = str((tried[-1] or {}).get("room") or "") if isinstance(tried[-1], Mapping) else ""
     room_entries: list[Mapping[str, Any]] = []
-    for e in reversed(tried[-20:]):
+    for e in reversed(tried[-60:]):
         if not isinstance(e, Mapping):
             continue
         if last_room and str(e.get("room") or "") not in ("", last_room):
             break
         room_entries.append(e)
     room_entries.reverse()
+    n_room = len(room_entries)
     if not room_entries:
-        return 0, 0
+        return 0, 0, 0
 
     recent_rejects = sum(
         1 for e in room_entries[-6:]
@@ -99,7 +97,6 @@ def _loop_and_reject_severity(ctx: StepContext) -> tuple[int, int]:
         and not _WHEEL_OR_CLOSE_RE.search(tail[-1][1])
     )
 
-    # Đếm tần suất lặp của các thao tác không phải xoay bánh số / đóng cận cảnh trong 14 bước gần nhất của phòng
     non_wheel_counts = Counter(
         (str(e.get("action_type") or ""), str(e.get("fingerprint") or e.get("name") or ""))
         for e in room_entries[-14:]
@@ -107,24 +104,16 @@ def _loop_and_reject_severity(ctx: StepContext) -> tuple[int, int]:
         and str(e.get("action_type") or "") in ("click_ref", "set_lock_wheels", "select_ref", "fill_ref")
     )
     max_rep = max(non_wheel_counts.values(), default=0)
-    unique_recent = len(non_wheel_counts)
-    spinning_many = len(room_entries) >= 12 and unique_recent <= 4 and max_rep >= 3
 
-    if max_rep >= 4 or recent_rejects >= 3 or (spinning_many and max_rep >= 4):
-        return 3, recent_rejects
-    if max_rep >= 3 or recent_rejects >= 2 or spinning_many:
-        return 2, recent_rejects
+    if max_rep >= 3 or recent_rejects >= 2:
+        return 2, recent_rejects, n_room
     if same_2 or ping_pong or max_rep >= 2 or recent_rejects >= 1:
-        return 1, recent_rejects
-    return 0, recent_rejects
+        return 1, recent_rejects, n_room
+    return 0, recent_rejects, n_room
 
 
 def _detect_context_id(snapshot: Snapshot, refs: list[RefItem], is_visual_shelf: bool) -> str | None:
-    """Suy `context_id` khớp tiêu đề `## [CONTEXT: <tên>]` trong `SKILL.md` thuần từ WAI-ARIA & văn bản hiển thị.
-
-    Loại bỏ tên các nút cửa sang phòng kế (`Cửa ... (đang khoá)`) để tránh nhận nhầm bối cảnh.
-    Nếu phòng hoàn toàn lạ (đề ẩn đổi chủ đề), trả `None` để nạp toàn bộ SOP tổng quát.
-    """
+    """Suy `context_id` khớp tiêu đề `## [CONTEXT: <tên>]` trong `SKILL.md` thuần từ WAI-ARIA & văn bản hiển thị."""
     if any(r.get("autocomplete") == "one-time-code" for r in refs):
         return "thu_ngan"
     if is_visual_shelf:
@@ -176,10 +165,7 @@ def _count_form_controls(refs: list[RefItem]) -> tuple[int, int, int]:
 
 
 def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
-    """Định tuyến đa tầng 5 model Gemini + thị giác, cân bằng Bonus chi phí (`Đề A`) và sức giải bài khó (`Đề B`).
-
-    Tuyệt đối không rẽ nhánh theo `screen_index` hay `step_index`.
-    """
+    """Định tuyến đa tầng nhanh & tiết kiệm: bảo vệ trần tiền/lượt gọi cho cả 4 phòng, tránh timeout 300s."""
     refs: list[RefItem] = list(snapshot.get("refs") or [])
     alerts = list(snapshot.get("alerts") or [])
     has_alert = bool(alerts)
@@ -195,12 +181,13 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     failures = int(ctx.get("consecutive_failures") or 0)
     upgrade_requested = bool(ctx.get("weak_requested_upgrade"))
     submit_count = int(ctx.get("submit_count") or 0)
-    loop_sev, recent_rejects = _loop_and_reject_severity(ctx)
+    loop_sev, recent_rejects, n_room = _room_loop_stats(ctx)
 
     budget_left_raw = ctx.get("budget_remaining_usd")
     budget_left = float(budget_left_raw) if budget_left_raw is not None else 0.35
-    very_low_budget = budget_left < 0.03
-    low_budget = budget_left < 0.07
+    very_low_budget = budget_left < 0.05
+    can_use_strong = budget_left >= 0.16 and n_room <= 22
+    room_over_budget_steps = n_room >= 24
 
     context_id = _detect_context_id(snapshot, refs, is_shelf)
     base_cheap = cheapest_chat_model() or _MODEL_CHEAP
@@ -211,7 +198,7 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
         if not _DOOR_REF_RE.search(str(r.get("name") or ""))
     )
 
-    # 1. Điểm dừng OTP: thao tác duy nhất là request_handoff -> dùng model rẻ nhất
+    # 1. Điểm dừng OTP -> model rẻ nhất
     if has_otp:
         return {
             "model": base_cheap,
@@ -223,40 +210,14 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
             "use_visual_decision": False,
             "context_id": "thu_ngan",
             "subgoal": "bàn giao ô xác thực OTP cho chủ thẻ",
-            "reason": "otp_handoff: phát hiện autocomplete=one-time-code -> request_handoff",
+            "reason": "otp_handoff: autocomplete=one-time-code -> request_handoff",
         }
 
-    # 2. Kệ nhiều ảnh (`role="img"` >= 4) -> luôn bật use_visual_decision=True, đồng thời leo thang model mạnh khi mở khóa hoặc bị kẹt/từ chối
+    # 2. Kệ nhiều ảnh (`role="img"` >= 4) -> luôn bật use_visual_decision=True
     if is_shelf:
-        if (loop_sev >= 3 or failures >= 3) and not low_budget:
+        if (loop_sev >= 2 or failures >= 2 or recent_rejects >= 2) and can_use_strong:
             return {
-                "model": _MODEL_APEX,
-                "reasoning_effort": "medium",
-                "max_output_tokens": 900,
-                "temperature": 0.0,
-                "role": "strong",
-                "send_image": True,
-                "use_visual_decision": True,
-                "context_id": None,
-                "subgoal": "gỡ bế tắc kệ ảnh/ổ khóa bằng suy luận đa phương thức bậc cao nhất",
-                "reason": f"visual_shelf_apex: loop={loop_sev}, failures={failures} -> gemini-4-hydrogen + vision",
-            }
-        if (loop_sev >= 2 or failures >= 2 or recent_rejects >= 2) and not very_low_budget:
-            return {
-                "model": _MODEL_STRONG if not low_budget else _MODEL_BALANCED,
-                "reasoning_effort": "medium" if not low_budget else "low",
-                "max_output_tokens": 750,
-                "temperature": 0.0,
-                "role": "strong",
-                "send_image": True,
-                "use_visual_decision": True,
-                "context_id": context_id or "muc_luc",
-                "subgoal": "đối chiếu lại kệ ảnh và tổ hợp khóa bằng model mạnh kèm ảnh chụp",
-                "reason": f"visual_shelf_strong: loop={loop_sev}, rejects={recent_rejects} -> nâng lên gemini-3.8-flash",
-            }
-        if (is_lockbox_open or loop_sev >= 1 or recent_rejects >= 1) and not very_low_budget:
-            return {
-                "model": _MODEL_BALANCED,
+                "model": _MODEL_STRONG,
                 "reasoning_effort": "low",
                 "max_output_tokens": 550,
                 "temperature": 0.0,
@@ -264,23 +225,36 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
                 "send_image": True,
                 "use_visual_decision": True,
                 "context_id": context_id or "muc_luc",
+                "subgoal": "đối chiếu lại kệ ảnh và tổ hợp khóa bằng gemini-3.8-flash kèm ảnh",
+                "reason": f"visual_shelf_strong: loop={loop_sev}, rejects={recent_rejects}",
+            }
+        if (is_lockbox_open or loop_sev >= 1 or recent_rejects >= 1) and not very_low_budget and not room_over_budget_steps:
+            return {
+                "model": _MODEL_BALANCED,
+                "reasoning_effort": "low",
+                "max_output_tokens": 500,
+                "temperature": 0.0,
+                "role": "strong",
+                "send_image": bool(loop_sev >= 1),
+                "use_visual_decision": True,
+                "context_id": context_id or "muc_luc",
                 "subgoal": "mở ổ khóa hoặc thoát vòng lặp trên phòng kệ ảnh",
-                "reason": "visual_shelf_balanced: nâng lên gemini-3.5-flash-lite khi mở ổ khóa hoặc có lặp/từ chối",
+                "reason": "visual_shelf_balanced: gemini-3.5-flash-lite khi mở ổ khóa/có lặp",
             }
         return {
-            "model": _MODEL_TIER2 if not very_low_budget else base_cheap,
+            "model": _MODEL_TIER2 if (not very_low_budget and not room_over_budget_steps) else base_cheap,
             "reasoning_effort": "none",
-            "max_output_tokens": 450,
+            "max_output_tokens": 400,
             "temperature": 0.0,
             "role": "weak",
-            "send_image": True,
+            "send_image": False,
             "use_visual_decision": True,
             "context_id": context_id or "muc_luc",
-            "subgoal": "đối chiếu trực quan kệ nhiều ảnh qua gemini-decision-1 với mô tả nguyên văn đầy đủ",
-            "reason": "visual_shelf: nhiều role=img, bật use_visual_decision=True + gemini-3.1-flash-lite",
+            "subgoal": "đối chiếu trực quan kệ nhiều ảnh qua gemini-decision-1",
+            "reason": "visual_shelf: bật use_visual_decision=True",
         }
 
-    # 3. Hộp thoại thông báo đơn giản (không kèm cảnh báo lỗi) -> đóng ngay bằng model rẻ nhất
+    # 3. Hộp thoại nổi thông thường -> đóng nhanh bằng model rẻ nhất
     if has_dialog and not has_alert and failures == 0 and loop_sev == 0:
         return {
             "model": base_cheap,
@@ -295,83 +269,79 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
             "reason": "dialog_close: thao tác đóng hộp thoại đơn giản",
         }
 
-    # 4. Leo thang đa tầng khi kẹt nặng / thất bại lặp / phòng lạ phức tạp (gửi kèm ảnh chụp thật!)
-    if (loop_sev >= 3 or failures >= 3) and not low_budget:
+    # 4. Cầu chì bảo vệ thời gian & chi phí phòng: nếu 1 phòng đã chạy >= 24 bước, hạ về model nhẹ nhanh để bảo toàn ngân sách cho phòng sau
+    if room_over_budget_steps or very_low_budget:
         return {
-            "model": _MODEL_APEX,
-            "reasoning_effort": "medium",
-            "max_output_tokens": 1100,
-            "temperature": 0.0,
-            "role": "strong",
-            "send_image": True,
-            "use_visual_decision": False,
-            "context_id": None,
-            "subgoal": "gỡ bế tắc bài toán khó bằng gemini-4-hydrogen kèm ảnh chụp màn hình",
-            "reason": f"escalate_apex: loop={loop_sev}, failures={failures}, rejects={recent_rejects}",
-        }
-
-    if (loop_sev >= 2 or failures >= 2 or upgrade_requested or (context_id is None and (n_combo + n_text + n_check) >= 2)) and not very_low_budget:
-        return {
-            "model": _MODEL_STRONG if not low_budget else _MODEL_BALANCED,
-            "reasoning_effort": "medium" if not low_budget else "low",
-            "max_output_tokens": 850,
-            "temperature": 0.0,
-            "role": "strong",
-            "send_image": True,
-            "use_visual_decision": False,
-            "context_id": None if (context_id is None or loop_sev >= 2) else context_id,
-            "subgoal": "suy luận sâu kèm ảnh chụp trang để giải phòng khó hoặc thoát lặp",
-            "reason": f"escalate_strong: loop={loop_sev}, failures={failures}, ctx={context_id}",
-        }
-
-    # 5. Phòng lạ chưa rõ chủ đề (`context_id is None`) hoặc cận cảnh có hình ảnh trực quan (`1..3` ảnh) -> dùng model cân bằng + ảnh
-    if (context_id is None or has_visual_prop) and not very_low_budget:
-        return {
-            "model": _MODEL_BALANCED,
-            "reasoning_effort": "low",
-            "max_output_tokens": 650,
-            "temperature": 0.0,
-            "role": "strong",
-            "send_image": True,
-            "use_visual_decision": False,
-            "context_id": context_id,
-            "subgoal": "đọc đồng thời DOM và ảnh trực quan trên giao diện lạ hoặc cận cảnh có hình",
-            "reason": f"multimodal_generalize: ctx={context_id}, img_count={img_count}",
-        }
-
-    # 6. Bước suy luận rủi ro cao (cảnh báo, form thu ngân, trạm quy chế/khí áp có combobox/nút trùng, ổ khóa, lặp mức 1)
-    high_risk_cashier = context_id == "thu_ngan" and (has_alert or has_invalid or submit_count >= 1 or (n_text + n_combo + n_check) >= 2)
-    high_risk_chamber = context_id == "khi_ap" and (dup_buttons or n_combo >= 1)
-    if (has_alert or has_invalid or dup_buttons or is_lockbox_open or loop_sev >= 1 or high_risk_cashier or high_risk_chamber) and not very_low_budget:
-        return {
-            "model": _MODEL_BALANCED,
-            "reasoning_effort": "low",
-            "max_output_tokens": 650,
-            "temperature": 0.0,
-            "role": "strong",
-            "send_image": bool(loop_sev >= 1 or has_alert),
-            "use_visual_decision": False,
-            "context_id": context_id,
-            "subgoal": "đối chiếu quy chế, mở khóa hoặc hoàn tất bước giao dịch rủi ro cao",
-            "reason": f"high_risk_reasoning: loop={loop_sev}, alert={has_alert}, dup={dup_buttons}",
-        }
-
-    # 7. Bước biểu mẫu trung bình hoặc phòng nhiều manh mối tuần tự
-    if ((context_id == "tien_sanh" and n_text >= 2) or context_id == "muc_luc" or failures == 1) and not very_low_budget:
-        return {
-            "model": _MODEL_TIER2,
+            "model": base_cheap,
             "reasoning_effort": "none",
-            "max_output_tokens": 450,
+            "max_output_tokens": 350,
             "temperature": 0.0,
             "role": "weak",
             "send_image": False,
             "use_visual_decision": False,
             "context_id": context_id,
-            "subgoal": "thu thập manh mối tuần tự hoặc điền biểu mẫu theo nhãn ngữ nghĩa",
-            "reason": "tier2_sequential: dùng gemini-3.1-flash-lite gọn nhẹ tránh lặp",
+            "subgoal": "tiếp tục nhanh trong hạn mức phòng để bảo toàn ngân sách cả 4 phòng",
+            "reason": f"room_cost_guard: n_room={n_room}, budget_left={budget_left:.3f}",
         }
 
-    # 8. Mặc định: điều hướng, mở/đóng cận cảnh quen thuộc -> model rẻ nhất giữ trọn Bonus chi phí
+    # 5. Leo thang đột phá ngắn hạn (`gemini-3.8-flash`, reasoning=low, nhanh ~2-4s) khi kẹt lặp mức 2 hoặc failures >= 2
+    if (loop_sev >= 2 or failures >= 2 or upgrade_requested) and can_use_strong:
+        return {
+            "model": _MODEL_STRONG,
+            "reasoning_effort": "low",
+            "max_output_tokens": 600,
+            "temperature": 0.0,
+            "role": "strong",
+            "send_image": bool(loop_sev >= 2 or has_visual_prop),
+            "use_visual_decision": False,
+            "context_id": None if context_id is None else context_id,
+            "subgoal": "đột phá gỡ kẹt nhanh bằng gemini-3.8-flash",
+            "reason": f"escalate_strong: loop={loop_sev}, failures={failures}, n_room={n_room}",
+        }
+
+    # 6. Phòng lạ (`context_id is None`), cận cảnh có hình (`1..3` ảnh), hoặc bước rủi ro cao -> `gemini-3.5-flash-lite` (reasoning=low, nhanh & rẻ)
+    high_risk_cashier = context_id == "thu_ngan" and (has_alert or has_invalid or submit_count >= 1 or (n_text + n_combo + n_check) >= 2)
+    high_risk_chamber = context_id == "khi_ap" and (dup_buttons or n_combo >= 1)
+    if (
+        context_id is None
+        or has_visual_prop
+        or has_alert
+        or has_invalid
+        or dup_buttons
+        or is_lockbox_open
+        or loop_sev >= 1
+        or high_risk_cashier
+        or high_risk_chamber
+    ):
+        return {
+            "model": _MODEL_BALANCED,
+            "reasoning_effort": "low",
+            "max_output_tokens": 550,
+            "temperature": 0.0,
+            "role": "strong",
+            "send_image": bool(has_visual_prop),
+            "use_visual_decision": False,
+            "context_id": context_id,
+            "subgoal": "đối chiếu quy chế, phòng biến thể hoặc hoàn tất bước giao dịch rủi ro cao",
+            "reason": f"balanced_reasoning: ctx={context_id}, loop={loop_sev}, img={img_count}",
+        }
+
+    # 7. Bước biểu mẫu trung bình hoặc phòng nhiều manh mối tuần tự
+    if (context_id == "tien_sanh" and n_text >= 2) or context_id == "muc_luc" or failures == 1:
+        return {
+            "model": _MODEL_TIER2,
+            "reasoning_effort": "none",
+            "max_output_tokens": 400,
+            "temperature": 0.0,
+            "role": "weak",
+            "send_image": False,
+            "use_visual_decision": False,
+            "context_id": context_id,
+            "subgoal": "thu thập manh mối tuần tự hoặc điền biểu mẫu",
+            "reason": "tier2_sequential: gemini-3.1-flash-lite gọn nhẹ",
+        }
+
+    # 8. Mặc định: điều hướng/cận cảnh quen thuộc -> model rẻ nhất giữ trọn Bonus +5
     return {
         "model": base_cheap,
         "reasoning_effort": "none",
@@ -382,5 +352,5 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
         "use_visual_decision": False,
         "context_id": context_id,
         "subgoal": "quan sát đồ vật và điều hướng cơ bản",
-        "reason": "cheap_default: thao tác đơn giản ưu tiên model rẻ nhất",
+        "reason": "cheap_default: ưu tiên model rẻ nhất",
     }

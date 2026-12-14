@@ -274,17 +274,15 @@ def run_agent_step(
 
     action = _sanitize_and_enrich_action(snapshot, action)
 
-    # Nhánh 2: Hội đồng kiểm chứng chéo Đa Model (Critic -> Strong Multimodal Synthesizer)
-    # Chỉ kích hoạt ở quyết định then chốt/rủi ro cao và khi ngân sách còn an toàn (>= $0.06)
+    # Nhánh 2: Hội đồng kiểm chứng chéo Đa Model (Critic -> Synthesizer)
+    # Chỉ kích hoạt ở 3 thao tác không hoàn tác / rủi ro phạt cao và khi ngân sách còn dồi dào (>= $0.10)
     item = _find_ref(refs, str(action.get("ref") or ""))
     critic_kind = ""
-    if calls_used == 1 and "call_decision" in llm_tools and budget_left >= 0.06:
+    if calls_used == 1 and "call_decision" in llm_tools and budget_left >= 0.10:
         if _is_duplicate_button_target(refs, action) or _is_high_risk_payment_click(snapshot, ctx, action, item):
             critic_kind = "irreversible_click"
         elif action.get("type") == "set_lock_wheels":
             critic_kind = "lock_wheels"
-        elif _is_complex_rule_select(route, action, item):
-            critic_kind = "rule_select"
 
     if critic_kind:
         verify_prompt, choices = _critic_question(critic_kind, action, snapshot, ctx, user_text)
@@ -296,25 +294,22 @@ def run_agent_step(
         calls_used += 1
 
         if str((verdict or {}).get("choice") or "").strip().upper() == "B" and calls_used < _MAX_CALLS_PER_STEP:
-            # Phối hợp nâng bậc sang model mạnh hơn hẳn Planner (3.8-flash hoặc 4-hydrogen) kèm ảnh chụp thật!
-            synth_model = "gemini-4-hydrogen" if primary_model == "gemini-3.8-flash" and budget_left >= 0.10 else "gemini-3.8-flash"
-            if budget_left < 0.09:
-                synth_model = "gemini-3.5-flash-lite"
+            synth_model = "gemini-3.8-flash" if (budget_left >= 0.16 and primary_model != "gemini-3.8-flash") else "gemini-3.5-flash-lite"
             retry_prompt = (
                 f"{user_text}\n\n"
                 f"PHẢN BIỆN TỪ BỘ KIỂM ĐỊNH CHÉO ({critic_kind}): Hành động dự kiến trước "
                 f"({json.dumps(action, ensure_ascii=False)}) bị gắn cờ RỦI RO/CHƯA KHỚP BẰNG CHỨNG. "
-                "Hãy đối chiếu lại toàn bộ văn bản, ảnh chụp màn hình, `<room_context>`, `<verified_facts>` và `<fieldset><legend>` "
-                "để trả về ĐÚNG 1 JSON hành động an toàn và chính xác nhất (nếu thiếu thông tin, hãy mở đồ vật còn thiếu thay vì đoán)."
+                "Hãy đối chiếu lại `<room_context>`, `<verified_facts>` và `<fieldset><legend>` "
+                "để trả về ĐÚNG 1 JSON hành động an toàn và chính xác nhất."
             )
             retry_resp = llm_tools["call_chat"](
-                system_prompt=llm_tools["compose_system_prompt"](None),
+                system_prompt=llm_tools["compose_system_prompt"](route.get("context_id")),
                 user_text=retry_prompt,
                 model=synth_model,
-                reasoning_effort="medium" if synth_model in _STRONG_MODELS else "low",
-                max_output_tokens=700,
+                reasoning_effort="low",
+                max_output_tokens=500,
                 temperature=0.0,
-                send_image=True,
+                send_image=False,
             )
             calls_used += 1
             corrected = _extract_action_dict(retry_resp)
