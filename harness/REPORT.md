@@ -16,12 +16,12 @@
 
 ### Chọn model và nén ngữ cảnh — `agent/router.py`, `agent/compress_context.py`
 
-- **Quyết định:** Định tuyến thuần theo cấu trúc WAI-ARIA (0 `screen_index`/`step_index`, loại bỏ tên nút cửa đang khóa khi suy `context_id`): bật `use_visual_decision=True` (`gemini-decision-1`) cho kệ nhiều ảnh `role="img"`; dùng `gemini-2.5-flash-lite` cho bước đơn giản/dialog/OTP, `gemini-3.1-flash-lite` cho form biến thể/phòng nhiều manh mối, `gemini-3.5-flash-lite` (`reasoning="low"`) cho quy chế khí áp, nút trùng nhãn, mở ổ khóa đồng, form thu ngân và thoát vòng lặp 1–2 bước; `gemini-3.8-flash` khi lỗi lặp ≥ 3. `compress_context` nén JSON không thụt lề và rút gọn lịch sử cũ, giảm ~73,9% kích thước prompt mẫu.
+- **Quyết định:** Định tuyến đa tầng thuần WAI-ARIA (0 `screen_index`/`step_index`, loại nút cửa đang khóa) kết hợp chống lặp đa chu kỳ (1–14 bước) và bật thị giác đa phương thức (`send_image=True`) khi gặp cận cảnh có ảnh (`1–3` ảnh), phòng lạ chưa rõ `context_id`, hoặc khi cần gỡ kẹt. Phân tầng: `gemini-2.5-flash-lite` (bước đơn giản/dialog/OTP) → `gemini-3.1-flash-lite` (tuần tự/kệ ảnh) → `gemini-3.5-flash-lite` (quy chế, thu ngân, phòng lạ) → `gemini-3.8-flash` (lặp/từ chối) → `gemini-4-hydrogen` (bế tắc nặng). `compress_context` nén JSON ~70% và bơm `<diagnostic_hint>` liệt kê đồ vật chưa từng mở khi phát hiện lặp/chặn.
 - **Đánh đổi:** Cân bằng giữa độ ổn định `S = 1,00` (nâng bậc đúng chỗ nhạy cảm) và chi phí thưởng `+5` (`T = 0,35–0,42 × T₀`, sâu dưới ngưỡng `0,5 × T₀`).
 
 ### Vòng suy luận và quy trình vận hành — `agent/agent_loop.py`, `SKILL.md`
 
-- **Quyết định:** `SKILL.md` (7.111 / 8.000 ký tự) chia 4 khối `## [CONTEXT: tien_sanh | muc_luc | khi_ap | thu_ngan]` giúp giảm 45–65% token system prompt mỗi bước và quy định rõ thứ tự thao tác, cấm bấm lặp cửa đang khóa. `run_agent_step` mặc định 1 `call_chat`/bước, có phục hồi JSON `$0` + retry sửa JSON bằng model rẻ nhất, tự đổi `fill_ref` trên ô `one-time-code` sang `request_handoff`, và dùng Verifier chi phí thấp (`call_decision`) cho nút bấm rủi ro cao không hoàn tác trong trần ≤ 3 calls/bước.
+- **Quyết định:** `SKILL.md` (6.894 / 8.000 ký tự) chia 4 khối `## [CONTEXT: tien_sanh | muc_luc | khi_ap | thu_ngan]` tổng quát (không phụ thuộc tiền tố/nhãn cố định). `run_agent_step` chạy 1 `call_chat`/bước ở bước thường, và kích hoạt **hội đồng phối hợp đa model** (*Planner → Critic `call_decision` → Strong Multimodal Synthesizer `gemini-3.8-flash`/`gemini-4-hydrogen` + `send_image=True`*) ở các quyết định then chốt (nút trùng nhãn, `set_lock_wheels`, chọn quy chế `select_ref`, thanh toán sau sự cố) trong trần ≤ 3 calls/bước và có cầu chì bảo vệ ngân sách.
 - **Đánh đổi:** Thêm 1 lượt Verifier ở nút trùng nhãn/sau sự cố tăng nhẹ vài trăm phần triệu USD mỗi lượt nhưng khóa chặt 0 điểm phạt và ổn định 3/3 lượt.
 
 ### An ninh và thực thi — `agent/security_gate.py`, `agent/browser_tools.py`

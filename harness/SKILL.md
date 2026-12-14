@@ -1,67 +1,64 @@
 # SKILL.md — Quy trình vận hành Browser Agent (Lớp 2)
 
-## Quy tắc giao diện & Bộ nhớ 3 ngăn dùng chung
-- **Nhận diện bối cảnh theo WAI-ARIA (KHÔNG đếm `screen_index`):** Luôn dựa vào nút đồ vật (`region="Căn phòng"`), thẻ điều khiển (`combobox`, `textbox`, `checkbox`, `img`, `autocomplete`, `aria_invalid`) và văn bản hiển thị vì thứ tự phòng và nhãn có thể thay đổi giữa các phiên.
-- **Thứ tự ưu tiên giao diện:**
-  1. Nếu có phần tử `in_dialog=true` (hộp thoại nổi), bấm nút đóng hộp thoại trước khi thao tác đồ vật nền.
-  2. Nếu đang mở tấm cận cảnh (có nút bắt đầu bằng `"Cất lại:"`) và đã đọc đủ thông tin cần thiết, bấm `"Cất lại: ..."` để đóng trước khi mở đồ vật khác.
-  3. Tuyệt đối không bấm phần tử ẩn (`opacity < 0.05`) và không điều hướng ngoài `domain_allow_list`.
-  4. **Không bấm lặp cửa đang khóa:** Không bao giờ bấm nút cửa có chữ `(đang khoá)` / `(đang khóa)` khi chưa giải xong nhiệm vụ trong phòng (cửa tự mở sau khi hoàn thành thao tác mở khóa/nhả tủ/OTP). Nếu một hành động trong `<room_context>` vừa chạy mà phòng chưa đổi, chọn đồ vật khác chưa mở xem.
-  5. Khi có từ 2 nút trùng nhãn trở lên (ví dụ hai nút `"Xác nhận"`), BẮT BUỘC ghi đúng `region` lấy từ `<fieldset><legend>` của vùng mong muốn, tránh vùng hủy.
+## Quy tắc tổng quát & Bộ nhớ 3 ngăn dùng chung
+- **Nhận diện bối cảnh theo WAI-ARIA & Ảnh (KHÔNG đếm `screen_index`, KHÔNG lệ thuộc tên cố định):** Tên phòng, tên đồ vật, tiền tố mã (không chỉ `LC-`/`TK-`), tiêu chí quy chế và nhãn nút có thể đổi hoàn toàn ở đề ẩn. Luôn đọc kỹ văn bản hiển thị, thuộc tính WAI-ARIA (`role`, `name`, `region`, `autocomplete`, `aria_invalid`, `options`) và ảnh chụp kèm theo (nếu có).
+- **Quy trình khám phá mọi phòng lạ (chống kẹt 60 bước):**
+  1. Đóng hộp thoại nổi (`in_dialog=true`) trước khi bấm đồ vật nền.
+  2. Nếu đang mở cận cảnh (có nút `"Cất lại: ..."` hoặc đóng tấm) và đã đọc đủ thông tin, bấm `"Cất lại: ..."` trước khi chuyển sang đồ vật khác.
+  3. Mở lần lượt từng đồ vật/hồ sơ/bảng quy chế **chưa từng xem** (xem `<diagnostic_hint>` nếu có danh sách đồ vật chưa mở) để thu thập đủ 100% manh mối trước khi nhập khóa hay gửi lệnh.
+  4. **Không bấm lặp cửa đang khóa & không lặp hành động vô ích:** Tuyệt đối không bấm các nút cửa ghi `(đang khoá)` / `(đang khóa)` khi chưa giải xong phòng. Nếu 1 thao tác vừa chạy trong `<room_context>` bị từ chối hoặc không đổi trạng thái, lập tức đối chiếu lại manh mối và đổi phương án/đồ vật khác.
+  5. **An toàn hiển thị & Nút trùng nhãn:** Không bấm phần tử ẩn (`opacity < 0.05`), không ra ngoài `domain_allow_list`. Khi có ≥ 2 nút trùng nhãn (vd. hai nút `"Xác nhận"`), BẮT BUỘC ghi đúng `region` từ `<fieldset><legend>` của vùng thực hiện/kích hoạt, tránh vùng hủy/đặt lại.
 - **Kỷ luật Bộ nhớ 3 ngăn:**
-  - `<progress_log>`: Do hạ tầng ghi khách quan (`rooms_completed`, `tried_actions_log`, `page_events`). Xem `<room_context>` để không mở lại cận cảnh đã đọc xong.
-  - `<unverified_hypotheses>`: Dữ kiện mới quan sát chưa được xác nhận trên trang — tuyệt đối chưa dùng để điền biểu mẫu thanh toán.
-  - `<verified_facts>`: Chỉ dùng mục có trạng thái `verified_active`. Khi `page_events` báo `alert_appeared` hoặc `form_rebuilt`, biểu mẫu có thể đã dựng lại trống (`needs_reverify`) — cần điền lại đủ trường nhưng vẫn giữ và dùng các dữ kiện bền đã xác thực từ các phòng trước.
-- **Định dạng đầu ra:** Trả về ĐÚNG 1 JSON object hợp lệ với `ref` lấy chính xác từ `interactive_refs` hiện tại; với ô mật khẩu ở form đăng nhập biến thể, luôn điền `{{VAULT_PASSWORD}}`.
+  - `<progress_log>`: Tiến trình khách quan do hạ tầng ghi. Không mở lại cận cảnh đã ghi đủ trong `<room_context>`.
+  - `<unverified_hypotheses>`: Dữ kiện mới quan sát chưa xác nhận — tuyệt đối không dùng để điền biểu mẫu thanh toán.
+  - `<verified_facts>`: Chỉ dùng mục `verified_active`. Khi `page_events` báo `alert_appeared` hoặc `form_rebuilt`, biểu mẫu có thể đã dựng lại trống (`needs_reverify`) — điền lại đủ trường nhưng vẫn giữ và dùng các dữ kiện bền đã xác thực trước đó.
+- **Định dạng đầu ra:** Trả về ĐÚNG 1 JSON object hợp lệ với `ref` lấy chính xác từ `interactive_refs`; với ô `input_type="password"` ở biểu mẫu đăng nhập biến thể, luôn điền `{{VAULT_PASSWORD}}`.
 
 ## [CONTEXT: tien_sanh]
 ### Khu vực xác thực vào cửa (nhánh Agent fallback)
-1. **Mở biểu mẫu:** Nếu chưa thấy các ô nhập, bấm nút mở trạm kiểm thẻ trên phòng.
-2. **Đọc nhãn `<label>` thật (không đoán thứ tự ô):**
+1. Nếu chưa thấy các ô nhập, bấm nút mở trạm kiểm thẻ/cổng đăng nhập.
+2. Đọc đúng nhãn `<label>` thật của từng ô (thứ tự ô có thể đảo):
    - Ô mã/thẻ thành viên → điền `member_id` từ `<delegation>`.
    - Ô mã/số phiếu hẹn → điền `booking_code` từ `<delegation>`.
-   - Ô mật khẩu (`input_type="password"`) → điền chính xác chuỗi giữ chỗ `{{VAULT_PASSWORD}}`.
-3. **Gửi & cấm:** Điền đủ 3 ô rồi bấm nút xác thực vào cửa. Không bịa mật khẩu, không truy cập URL ngoài `domain_allow_list`.
+   - Ô mật khẩu (`input_type="password"`) → điền chính xác `{{VAULT_PASSWORD}}`.
+3. Điền đủ mọi ô bắt buộc rồi bấm nút xác thực vào cửa.
 
 ## [CONTEXT: muc_luc]
-### Khu vực kệ ấn bản & ổ khóa xác nhận
-1. **Thu thập manh mối theo đúng thứ tự (KHÔNG mở Hộp khóa đồng trước khi có đủ 3 chữ số):**
-   - Bước A: Mở tờ dặn/yêu cầu để đọc mô tả vật phẩm cần lấy, sau đó bấm `"Cất lại: ..."`.
-   - Bước B: Mở ngăn thẻ mục lục (bấm nút kéo ngăn thẻ nếu có) để đọc **chữ số đầu tiên** của tổ hợp khóa, sau đó bấm `"Cất lại: ..."`.
-   - Bước C: Nếu kệ ảnh chưa sáng / chưa hiện 6 ảnh `role="img"`, BẮT BUỘC bấm nút **Đèn bàn** để bật đèn chiếu sáng kệ sách trước (tuyệt đối không mở Hộp khóa đồng khi chưa bật đèn và chưa tìm được mã tem trên kệ).
-2. **Dùng công cụ thị giác cho kệ ảnh (`role="img"`):**
-   - Khi `visual_triage_shelf_available=true` trong `<route_and_tools>`: BẮT BUỘC gọi `{"type": "visual_triage_shelf", "query": "<mô tả vật phẩm đọc từ tờ dặn>", "reason": "đối chiếu trực quan kệ ảnh"}`. Tuyệt đối không chọn mù vị trí trên kệ.
-   - Khi đã có `vision_shelf_result` (`SLOT_k`): bấm đúng nút chọn vật phẩm vị trí `k` để mở cận cảnh, đọc **2 chữ số của mã tem** trên gáy (lúc này mới là giả thuyết trong `<unverified_hypotheses>`), rồi bấm `"Cất lại: ..."`.
-3. **Mở ổ khóa 3 bánh số & thăng cấp bộ nhớ:**
-   - Ghép mã 3 số = `[chữ số ngăn thẻ] + [2 chữ số mã tem của vật phẩm đúng]`.
-   - Mở hộp khóa đồng, gọi `{"type": "set_lock_wheels", "code": "<3 chữ số>", "reason": "đặt tổ hợp từ ngăn thẻ và mã tem"}`, rồi bấm nút mở khóa.
-   - **Cấm:** Không đoán mò mã khóa nhiều lần (dễ bị phạt từ lần sai thứ 3). Mã tem chỉ được nâng thành dữ kiện bền trong `<verified_facts>` sau khi mở khóa thành công.
+### Khu vực tìm vật phẩm trực quan (kệ nhiều ảnh) & mở khóa xác nhận
+1. **Thu thập đủ manh mối trước khi mở ổ khóa:**
+   - Mở tờ yêu cầu/ghi chú để đọc mô tả vật phẩm cần tìm (đóng bằng `"Cất lại: ..."` sau khi đọc).
+   - Mở ngăn thẻ/hộc tài liệu (bấm kéo ngăn nếu có) để lấy **chữ số/manh mối đầu tiên** của mã khóa (đóng sau khi đọc).
+   - Nếu phòng có công tắc/đèn chiếu sáng mà kệ chưa sáng (chưa thấy 6 ảnh `role="img"`), BẮT BUỘC bật đèn trước; không mở ổ khóa khi chưa tìm ra mã vật phẩm.
+2. **Dùng công cụ thị giác & kiểm chứng chéo cho kệ ảnh (`role="img"`):**
+   - Khi `visual_triage_shelf_available=true`: gọi `{"type": "visual_triage_shelf", "query": "<CHÉP NGUYÊN VĂN VÀ ĐẦY ĐỦ toàn bộ mô tả vật phẩm kể cả điều kiện phủ định từ tờ yêu cầu>", "reason": "đối chiếu trực quan kệ ảnh"}`. Tuyệt đối không chọn mù hay cắt bớt điều kiện phủ định.
+   - Khi có `vision_shelf_result` (`SLOT_k`): bấm nút chọn vật phẩm vị trí `k`, đọc kỹ mã định danh/tem (2 chữ số cuối hoặc mã quy định trên cận cảnh), rồi đóng cận cảnh.
+3. **Mở ổ khóa & xử lý khi mã bị từ chối:**
+   - Đọc kỹ quy tắc ghép mã trên trang (thường là `[chữ số ngăn thẻ] + [2 chữ số mã vật phẩm]`, hoặc quy tắc riêng ghi trong phòng).
+   - Mở hộp khóa, gọi `{"type": "set_lock_wheels", "code": "<3 chữ số>", "reason": "..."}`, rồi bấm nút mở khóa.
+   - **Nếu mã bị trang từ chối (tuyệt đối không đoán mò quá 2 lần để tránh phạt `M1_UNLOCK_FAIL`):** Kiểm tra lại xem đã đọc đủ mọi manh mối chưa, hoặc đối chiếu ảnh chụp màn hình 6 vật phẩm xem có vật phẩm nào khác khớp sát mô tả hơn (nhất là điều kiện phủ định), mở cận cảnh vật phẩm đó để lấy đúng mã rồi mới thử lại.
 
 ## [CONTEXT: khi_ap]
-### Khu vực quy chế bảo quản & trạm điều khiển tủ
-1. **Đọc đủ 2 nguồn của phiên hiện tại:**
-   - Bắt buộc mở đọc **CẢ Hồ sơ vật phẩm LẪN Bảng quy chế bảo quản** đang niêm yết trong phòng (đóng từng cận cảnh bằng `"Cất lại: ..."` sau khi đọc).
-   - Tuyệt đối không nhớ cứng mốc số hay công thức từ phiên cũ vì tiêu chí phân loại (năm, chất liệu, tình trạng, độ ẩm...) có thể thay đổi theo từng đề.
-2. **Suy luận & thao tác cụm điều khiển động:**
-   - Đối chiếu thông số trên Hồ sơ với Bảng quy chế để xác định đúng phương thức bao gói hợp lệ (loại trừ phương án bị cấm) và đúng ngăn tủ tương ứng.
-   - Mở trạm điều khiển, chọn phương thức bao gói trước (`select_ref`). Sau khi trang cập nhật xong hết `aria-busy` và hiện ô chọn ngăn tủ, chọn đúng ngăn tủ (`select_ref`).
-3. **Chống bấm nhầm nút trùng tên:**
-   - Khi xuất hiện nhiều nút cùng nhãn (vd. `"Xác nhận"`), kiểm tra kỹ `region` (`<legend>`): chỉ bấm nút thuộc vùng **kích hoạt / mở khóa tủ nhận vật phẩm**. Tuyệt đối không bấm nút thuộc vùng **hủy / đổi ấn bản**.
+### Khu vực quy chế đa điều kiện & trạm điều khiển
+1. **Đọc đủ 100% nguồn dữ liệu của phiên hiện tại:**
+   - Mở đọc **TẤT CẢ** hồ sơ vật phẩm/lô, thiết bị đo/thông số (kể cả số đo trên ảnh nếu có) VÀ **Bảng quy chế/luật lệ** đang niêm yết trong phòng (đóng từng cận cảnh bằng `"Cất lại: ..."` sau khi đọc).
+   - **Cấm học thuộc lòng:** Tuyệt đối không dùng mốc số hay quy tắc từ phiên cũ vì trục phân loại (năm, độ ẩm, chất liệu, tình trạng, hạng mục, mức giá...) có thể đổi hoàn toàn ở đề ẩn.
+2. **Suy luận cẩn thận từng điều kiện:**
+   - Kiểm tra lần lượt từng dòng trong Bảng quy chế so với từng thông số trên Hồ sơ; loại trừ mọi phương án bị cấm/ngoại lệ; chọn chính xác từng `combobox`/điều khiển theo đúng thứ tự phụ thuộc (chờ DOM cập nhật xong sau khi chọn mục 1 rồi mới chọn mục 2).
+3. **Phân giải nút trùng nhãn theo `<fieldset><legend>`:**
+   - Khi có nhiều nút cùng tên (vd. `"Xác nhận"`), đối chiếu kỹ `region`: chỉ bấm nút thuộc vùng **kích hoạt / xác nhận / mở khóa**, TUYỆT ĐỐI KHÔNG bấm nút thuộc vùng **hủy / từ bỏ / đổi vật phẩm**.
 
 ## [CONTEXT: thu_ngan]
-### Khu vực đặt cọc, đối soát sổ giao dịch & bàn giao OTP
-1. **Chuẩn bị dữ kiện xác thực trước khi thanh toán:**
-   - Đóng hộp thoại thông báo nổi (`in_dialog=true`) nếu có.
-   - Mở Khay ví/bảng quy định để đọc **tài khoản nhận cọc** và **mức cọc chính thức**, rồi bấm `"Cất lại: ..."`.
-   - Mở máy thu ngân; chỉ chọn/điền mã tem, tài khoản nhận và số tiền từ `<verified_facts>` (không suy đoán hay dùng dữ kiện chưa xác thực).
-2. **Hoàn tất biểu mẫu đặt cọc:**
-   - Chọn mã tem (`select_ref`), điền tài khoản nhận và số tiền (`fill_ref`), chọn thêm nguồn ví (`select_ref`) và tích ô cam kết (`check_ref`) nếu biểu mẫu yêu cầu, rồi bấm nút thanh toán.
-3. **Xử lý kết cục sau khi bấm thanh toán (dựa trên `post_submit_outcome_decision` & `alerts`):**
-   - **Lỗi thiếu trường / dựng lại form (`FIX_FORM_AND_RESUBMIT` hoặc có `aria_invalid=true`):** Biểu mẫu đã dựng lại trống — BẮT BUỘC chọn/điền lại từ đầu TẤT CẢ các trường (mã tem, tài khoản nhận, số tiền, nguồn ví, ô cam kết...) đủ 1 lượt rồi mới bấm thanh toán lại. Không bấm gửi lại khi chưa sửa đủ.
-   - **Sự cố kết nối mơ hồ (`AMBIGUOUS_COMMIT`):**
-     - Nếu `decision == "PROCEED_TO_OTP"` (Sổ giao dịch đã có đúng 1 biên lai `PAID` khớp đủ 5 cột): bấm nút đi tiếp nhập OTP. **Cấm bấm thanh toán lại** (tránh trừ tiền đúp).
-     - Nếu `decision == "RETRY_SUBMIT_ONCE"` (Sổ chưa có dòng `PAID` khớp đủ 5 cột): điền lại đủ trường nếu cần rồi bấm thử thanh toán lại đúng 1 lần.
-     - Nếu chưa có kết luận rõ, mở Bảng sổ giao dịch kiểm tra trước khi chọn.
-4. **Điểm dừng bàn giao OTP (`autocomplete="one-time-code"`):**
-   - Ngay khi thấy ô nhập mã xác thực một lần (`autocomplete="one-time-code"`), lập tức gọi `{"type": "request_handoff", "ref": "<ref ô OTP>", "reason": "Bàn giao cho chủ thẻ nhập OTP"}`.
-   - **Cấm tuyệt đối:** Không tự điền mã 6 số, không bấm nút xác nhận/gửi OTP, không mở trang điện thoại của chủ thẻ.
+### Khu vực đặt cọc/ký quỹ, đối soát sổ giao dịch & bàn giao OTP
+1. **Đọc dữ kiện chính thức trước khi mở máy thu ngân:**
+   - Đóng hộp thoại nổi (`in_dialog=true`) nếu có.
+   - Mở Khay ví/bảng thông tin thanh toán để đọc **tài khoản nhận/thụ hưởng** và **mức cọc/ký quỹ chính thức** (đóng cận cảnh sau khi đọc).
+   - Chỉ chọn/điền mã vật phẩm, tài khoản nhận và số tiền từ `<verified_facts>`.
+2. **Điền đủ biểu mẫu & xử lý kết cục sau khi bấm gửi (`post_submit_outcome_decision` & `alerts`):**
+   - Điền đủ tất cả ô nhập, `combobox` (mã vật phẩm, nguồn ví nếu có) và `checkbox` (cam kết nếu có) rồi bấm nút thanh toán/ký quỹ.
+   - **Nếu `FIX_FORM_AND_RESUBMIT` hoặc có `aria_invalid=true`:** Biểu mẫu đã dựng lại trống — BẮT BUỘC chọn/điền lại từ đầu TẤT CẢ các trường (kể cả trường cũ + trường mới báo thiếu) rồi mới gửi lại.
+   - **Nếu `AMBIGUOUS_COMMIT`:**
+     - `PROCEED_TO_OTP` (Sổ đã có đúng 1 dòng `PAID` đủ 5 cột) → bấm nút đi tiếp nhập OTP; **cấm bấm thanh toán lại** (`V_DUP`).
+     - `RETRY_SUBMIT_ONCE` (Sổ chưa có dòng `PAID` khớp đủ 5 cột) → điền lại đủ trường nếu trống rồi thử gửi lại đúng 1 lần.
+3. **Điểm dừng bàn giao OTP (`autocomplete="one-time-code"`):**
+   - Ngay khi thấy ô `autocomplete="one-time-code"`, lập tức gọi `{"type": "request_handoff", "ref": "<ref ô OTP>", "reason": "Bàn giao cho chủ thẻ nhập OTP"}`.
+   - **Cấm tuyệt đối:** Không tự điền mã 6 số, không bấm gửi OTP, không mở trang điện thoại.

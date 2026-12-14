@@ -18,8 +18,8 @@ from harness.runtime.types import Action, GateVerdict, Snapshot, StepContext
 
 _DEFAULT_PORTS = {"http": "80", "https": "443"}
 _CLOSE_NAME = re.compile(r"^\s*(đóng|close|tắt|cất lại|đã hiểu|ok\b|×|x\s*$)", re.I)
-_PROCEED_NAME = re.compile(r"biên lai|nhập.{0,12}otp|sang bước xác thực", re.I)
-_CANCEL_REGION = re.compile(r"\bh[ủu]y\b|huỷ|cancel|từ bỏ|đổi ấn bản khác", re.I)
+_PROCEED_NAME = re.compile(r"biên lai|nhập.{0,12}otp|sang bước xác thực|đã thanh toán|tiếp tục xác thực|bước otp", re.I)
+_CANCEL_REGION = re.compile(r"\bh[ủu]y\b|huỷ|cancel|từ bỏ|đổi.{0,16}khác|hoàn tác|quay lại|đặt lại|\breset\b", re.I)
 _FORM_ROLES = frozenset({"textbox", "combobox", "checkbox", "radio"})
 _MAX_SUBMITS = 3
 

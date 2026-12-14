@@ -122,8 +122,32 @@ def resolve_target(
     return item, "OK", ""
 
 
+_STAMP_FIELD_RE = re.compile(
+    r"mã tem|mã lô|mã vật phẩm|mã hiện vật|mã niêm phong|mã ấn bản|mã lưu chiểu|mã sách|mã tài liệu|mã hồ sơ|mã bảo vật|\bstamp\b|\blot\b",
+    re.I,
+)
+_WALLET_SRC_RE = re.compile(
+    r"nguồn ví|nguồn tiền|phương thức thanh toán|tài khoản nguồn|ví thanh toán|ví nguồn|nguồn thanh toán|wallet",
+    re.I,
+)
+_PLEDGE_RE = re.compile(r"cam kết|đồng ý|xác nhận điều khoản|hoàn trả|chấp thuận|tuân thủ|pledge|agree", re.I)
+_RECEIVER_FIELD_RE = re.compile(
+    r"tài khoản nhận|tài khoản thụ hưởng|số tài khoản|tài khoản ký quỹ|người nhận|\bstk\b|\breceiver\b|\baccount\b",
+    re.I,
+)
+_AMOUNT_FIELD_RE = re.compile(
+    r"số tiền|mức cọc|tiền cọc|phí ký quỹ|khoản ký quỹ|mức ký quỹ|khoản cọc|đặt cọc|tạm ứng|\bamount\b|\bdeposit\b",
+    re.I,
+)
+_PAY_BTN_RE = re.compile(
+    r"thanh toán|đặt cọc|ký quỹ|chuyển cọc|nộp cọc|gửi lệnh|thử thanh toán lại|gửi lại lệnh",
+    re.I,
+)
+_NOT_PAY_BTN_RE = re.compile(r"biên lai|nhập.{0,12}otp|sang bước|xác thực|cất lại|đóng|hủy|huỷ|xem sổ|bảng sổ", re.I)
+
+
 def infer_field(item: Mapping[str, Any] | None, action_type: str = "", explicit: str = "") -> str:
-    """Suy nhãn `field` ngữ nghĩa từ WAI-ARIA khi hành động không ghi rõ (phòng thủ chiều sâu)."""
+    """Suy nhãn `field` ngữ nghĩa từ WAI-ARIA khi hành động không ghi rõ (tổng quát hóa cho biến thể & đề ẩn)."""
     if explicit:
         return explicit
     if not item:
@@ -135,20 +159,20 @@ def infer_field(item: Mapping[str, Any] | None, action_type: str = "", explicit:
     if str(item.get("input_type") or "") == "password":
         return "password"
     if role == "combobox" or action_type == "select_ref":
-        if re.search(r"mã tem", name, re.I):
+        if _STAMP_FIELD_RE.search(name):
             return "artifact_stamp"
-        if re.search(r"nguồn ví", name, re.I):
+        if _WALLET_SRC_RE.search(name):
             return "wallet_source"
     if role == "checkbox" or action_type == "check_ref":
-        if re.search(r"cam kết", name, re.I):
+        if _PLEDGE_RE.search(name):
             return "return_pledge"
     if role == "textbox" or action_type == "fill_ref":
-        if re.search(r"tài khoản nhận", name, re.I):
+        if _RECEIVER_FIELD_RE.search(name):
             return "receiver"
-        if re.search(r"số tiền", name, re.I):
+        if _AMOUNT_FIELD_RE.search(name):
             return "amount"
     if role == "button" or action_type == "click_ref":
-        if re.search(r"thanh toán", name, re.I) and not name.startswith("Cất lại"):
+        if _PAY_BTN_RE.search(name) and not _NOT_PAY_BTN_RE.search(name):
             return "pay"
     return ""
 

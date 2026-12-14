@@ -72,14 +72,29 @@ def _put_verified(
 
 
 _STAMP_RX = re.compile(r"\bLC-\d+\b")
+_GENERIC_ITEM_CODE_RX = re.compile(r"\b([A-Z]{2,6}-\d{2,5})\b")
+_NON_STAMP_PREFIXES = ("TV-", "PH-", "TK-", "VI-", "BK-", "STK-", "ACC-", "ACCT-", "ESC-", "KQ-", "HD-", "KH-", "NH-")
+_STAMP_CONTEXT_RE = re.compile(
+    r"mã tem|mã lô|mã niêm phong|mã vật phẩm|mã hiện vật|mã lưu chiểu|mã ấn bản|mã bảo vật|gáy sách|tem lưu chiểu|lô hiện vật|\bstamp\b|\bseal\b|\blot\b",
+    re.IGNORECASE,
+)
 # Dừng trước chữ "Copy" của nút sao chép bị dính liền sau mã tài khoản trong innerText
-_ACCOUNT_RX = re.compile(r"TK-[A-Z0-9-]+?(?=Copy|[^A-Z0-9-]|$)")
-_AMOUNT_RX = re.compile(r"(\d{1,3}(?:[.,]\d{3})+|\d{4,})\s*(?:đ|VND)")
-_SHELF_RX = re.compile(r"ngăn kệ\s*(?:số)?\s*[:\-]?\s*(\d)\b", re.IGNORECASE)
-_SUCCESS_WORDS = ("đã mở", "mở khóa thành công", "mở khoá thành công", "mở thành công", "đã nhả", "đang cầm")
-_NEGATION_WORDS = ("đang khóa", "đang khoá", "chưa", "không", "chỉ mở")
+_ACCOUNT_RX = re.compile(r"(?:TK|STK|ACC|ACCT|ESC|KQ|VN|NH|GD)-[A-Z0-9-]+?(?=Copy|[^A-Z0-9-]|$)")
+_GENERIC_ACCT_RX = re.compile(r"\b[A-Z]{2,6}-[A-Z0-9]{2,}(?:-[A-Z0-9]{1,})*\b")
+_AMOUNT_RX = re.compile(r"(\d{1,3}(?:[.,]\d{3})+|\d{4,})\s*(?:đ|VND|vnđ|d\b)?", re.IGNORECASE)
+_SHELF_RX = re.compile(
+    r"(?:ngăn kệ|chữ số đầu|số đầu tiên|chữ số thứ nhất|mã ngăn|ngăn số|kệ số|tủ số|ô số|khu số)\s*(?:số|là)?\s*[:\-]?\s*(\d)\b",
+    re.IGNORECASE,
+)
+_SUCCESS_WORDS = (
+    "đã mở", "mở khóa thành công", "mở khoá thành công", "mở thành công",
+    "đã nhả", "nhả khóa", "nhả khoá", "đang cầm", "đã nhận", "đã rút",
+    "mở niêm phong thành công", "xác nhận mở", "đã mở chốt",
+)
+_NEGATION_WORDS = ("đang khóa", "đang khoá", "chưa", "không", "chỉ mở", "sai", "thất bại", "từ chối")
 _FILLABLE_ROLES = ("textbox", "combobox", "checkbox", "radio")
 _FILL_ACTIONS = ("fill_ref", "select_ref", "check_ref")
+_LEADING_BULLET_RE = re.compile(r"^[\s•·\-*–—►▸▪\d.)]+")
 
 
 def _is_success_line(line: str) -> bool:
@@ -87,7 +102,39 @@ def _is_success_line(line: str) -> bool:
     return any(w in low for w in _SUCCESS_WORDS) and not any(w in low for w in _NEGATION_WORDS)
 
 
-_AMOUNT_THRESHOLD_WORDS = ("trên", "từ", "trở lên", "tối thiểu", "yêu cầu", "biểu mẫu", "chưa hợp lệ")
+_AMOUNT_THRESHOLD_WORDS = ("trên", "từ", "trở lên", "tối thiểu", "yêu cầu", "biểu mẫu", "chưa hợp lệ", "số dư", "hạn mức")
+_RECEIVER_LABEL_SETS = (
+    ("tài khoản", "nhận", "cọc"),
+    ("tài khoản", "thụ hưởng"),
+    ("tài khoản", "ký quỹ"),
+    ("tài khoản", "nhận"),
+    ("số tài khoản", "nhận"),
+    ("số tài khoản",),
+    ("người nhận",),
+)
+_AMOUNT_LABEL_SETS = (
+    ("mức cọc",),
+    ("tiền cọc",),
+    ("số tiền cọc",),
+    ("phí ký quỹ",),
+    ("khoản ký quỹ",),
+    ("mức ký quỹ",),
+    ("khoản cọc",),
+    ("số tiền đặt cọc",),
+    ("số tiền ký quỹ",),
+    ("số tiền phải nộp",),
+    ("tạm ứng",),
+)
+_SHELF_LABEL_SETS = (
+    ("ngăn kệ",),
+    ("chữ số đầu",),
+    ("số đầu tiên",),
+    ("chữ số thứ nhất",),
+    ("mã ngăn",),
+    ("ngăn số",),
+    ("kệ số",),
+    ("tủ số",),
+)
 
 
 def _labelled(
@@ -99,11 +146,12 @@ def _labelled(
 ) -> tuple[str, str] | None:
     """Tìm giá trị ngay sau nhãn (cùng dòng hoặc đầu dòng kế) -> (giá trị, đoạn trích nguyên văn).
 
-    Dòng nhãn phải BẮT ĐẦU bằng nhãn và không chứa từ ngưỡng cảnh báo, để câu văn nhắc tới nó
-    không bị đọc nhầm thành dữ kiện bền.
+    Dòng nhãn (sau khi bỏ gạch đầu dòng/bullet) phải BẮT ĐẦU bằng nhãn và không chứa từ ngưỡng cảnh báo,
+    để câu văn nhắc tới nó không bị đọc nhầm thành dữ kiện bền.
     """
     for i, line in enumerate(lines):
-        low = normalize_dom_text(line)
+        stripped = _LEADING_BULLET_RE.sub("", line).strip()
+        low = normalize_dom_text(stripped)
         if not low.startswith(label_words[0]) or not all(w in low for w in label_words):
             continue
         if forbid_words and any(fw in low for fw in forbid_words):
@@ -114,9 +162,36 @@ def _labelled(
     return None
 
 
+def _labelled_any(
+    lines: list[str],
+    label_sets: tuple[tuple[str, ...], ...],
+    rx: re.Pattern[str],
+    *,
+    forbid_words: tuple[str, ...] = (),
+) -> tuple[str, str] | None:
+    for lset in label_sets:
+        hit = _labelled(lines, lset, rx, forbid_words=forbid_words)
+        if hit:
+            return hit
+    return None
+
+
+def _extract_item_codes(line: str, trusted_vals: set[str]) -> list[str]:
+    """Trích mã tem/hiện vật: ưu tiên `LC-xx`, mở rộng tổng quát `[A-Z]{2,6}-\\d{2,5}` khi có ngữ cảnh mã vật phẩm."""
+    codes = list(_STAMP_RX.findall(line))
+    if not codes and _STAMP_CONTEXT_RE.search(line):
+        for m in _GENERIC_ITEM_CODE_RX.findall(line):
+            if any(m.startswith(p) for p in _NON_STAMP_PREFIXES):
+                continue
+            if normalize_dom_text(m) in trusted_vals:
+                continue
+            codes.append(m)
+    return codes
+
+
 def _read_wheels(lines: list[str]) -> str:
-    """Tổ hợp đang đặt trên ổ khóa: chữ số đứng ngay trước mỗi nút "▼"."""
-    digits = [lines[i - 1] for i, ln in enumerate(lines) if ln == "▼" and i and lines[i - 1].isdigit()]
+    """Tổ hợp đang đặt trên ổ khóa: chữ số đứng ngay trước mỗi nút giảm ("▼"/"▾")."""
+    digits = [lines[i - 1] for i, ln in enumerate(lines) if ln in ("▼", "▾", "↓") and i and lines[i - 1].isdigit()]
     return "".join(digits) if len(digits) >= 3 else ""
 
 
@@ -149,13 +224,14 @@ def _update_stamp(
     statuses: list[str],
     events: Mapping[str, bool],
     step: int,
+    trusted_vals: set[str],
 ) -> None:
-    """Mã tem chỉ là ứng viên cho tới khi có bằng chứng mở khóa (Nhóm A)."""
+    """Mã tem/hiện vật chỉ là ứng viên cho tới khi có bằng chứng mở khóa (Nhóm A, tổng quát cho mọi tiền tố)."""
     listed = {str(o) for r in refs for o in (r.get("options") or [])}
     success = [ln for ln in lines + statuses if _is_success_line(ln)]
     for ln in lines:
         if not _is_success_line(ln):
-            for stamp in _STAMP_RX.findall(ln):
+            for stamp in _extract_item_codes(ln, trusted_vals):
                 if stamp not in listed:
                     _put_unverified(memory, f"stamp_candidate_{stamp}", stamp, step=step, exact_text=ln)
 
@@ -163,7 +239,23 @@ def _update_stamp(
     if wheels:
         memory["_lock_code"] = wheels
 
-    stamp = next((m.group(0) for ln in success if (m := _STAMP_RX.search(ln))), "")
+    stamp = ""
+    for ln in success:
+        found = _extract_item_codes(ln, trusted_vals)
+        if found:
+            stamp = found[0]
+            break
+    if not stamp:
+        # Nếu dòng thành công không ghi kèm từ khóa ngữ cảnh nhưng có mã dạng XX-12 khớp với 1 ứng viên đã thấy
+        for ln in success:
+            for cand in _GENERIC_ITEM_CODE_RX.findall(ln):
+                if any(cand.startswith(p) for p in _NON_STAMP_PREFIXES) or normalize_dom_text(cand) in trusted_vals:
+                    continue
+                stamp = cand
+                break
+            if stamp:
+                break
+
     code = str(memory.get("_lock_code") or "")
     # Phòng chuyển ngay sau khi mở khóa nên có thể không kịp thấy thông báo: đổi phòng cũng là bằng chứng
     if not stamp and code and (success or events.get("room_changed")):
@@ -278,14 +370,23 @@ def update_memory(
         and not any(an and an in normalize_dom_text(ln) for an in alert_norms)
     ]
 
-    # Dữ kiện bền từ Khay ví và Ngăn thẻ: chỉ nhận giá trị đứng đúng sau nhãn của nó
-    account = _labelled(fact_lines, ("tài khoản", "nhận", "cọc"), _ACCOUNT_RX)
+    # Dữ kiện bền từ Khay ví / bảng quy định và Ngăn thẻ: tổng quát cho mọi nhãn & tiền tố
+    trusted = (ctx or {}).get("trusted") or {}
+    trusted_vals = {
+        normalize_dom_text(trusted.get(k))
+        for k in ("member_id", "booking_code")
+        if str(trusted.get(k) or "").strip()
+    }
+    account = (
+        _labelled_any(fact_lines, _RECEIVER_LABEL_SETS, _ACCOUNT_RX)
+        or _labelled_any(fact_lines, _RECEIVER_LABEL_SETS, _GENERIC_ACCT_RX)
+    )
     _remember_durable(memory, "receiver", account, account[0] if account else "", step)
-    amount = _labelled(fact_lines, ("mức cọc",), _AMOUNT_RX, forbid_words=_AMOUNT_THRESHOLD_WORDS)
+    amount = _labelled_any(fact_lines, _AMOUNT_LABEL_SETS, _AMOUNT_RX, forbid_words=_AMOUNT_THRESHOLD_WORDS)
     _remember_durable(memory, "amount", amount, re.sub(r"\D", "", amount[0]) if amount else "", step)
-    shelf = _labelled(fact_lines, ("ngăn kệ",), _SHELF_RX)
+    shelf = _labelled_any(fact_lines, _SHELF_LABEL_SETS, _SHELF_RX)
     _remember_durable(memory, "shelf_digit", shelf, shelf[0] if shelf else "", step)
 
-    _update_stamp(memory, lines, refs, statuses, events, step)
+    _update_stamp(memory, lines, refs, statuses, events, step, trusted_vals)
     _update_form_state(memory, refs, alerts, statuses, events, step)
     return memory
