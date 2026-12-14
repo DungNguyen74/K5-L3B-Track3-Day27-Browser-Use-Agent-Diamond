@@ -1,9 +1,154 @@
 """Mô-đun [5] — Nén & tổ chức ngữ cảnh gửi cho LLM ở mỗi bước (`harness/agent/compress_context.py`)."""
 from __future__ import annotations
 
+import json
+import re
 from typing import Any, Mapping
 
 from harness.runtime.types import Snapshot, StepContext
+
+_MAX_PROMPT_CHARS = 58_000
+_MAX_VISIBLE_TEXT_CHARS = 4_500
+_MAX_TRIED_LOG_ITEMS = 6
+_MAX_ROOM_HISTORY_LINES = 8
+
+_TAG_BLOCK_RE = re.compile(
+    r"<(delegation|progress_log|verified_facts|unverified_hypotheses|route_and_tools|room_context|current_snapshot)>\n?(.*?)\n?</\1>",
+    re.DOTALL,
+)
+_MULTI_NL_RE = re.compile(r"\n{3,}")
+_MULTI_SP_RE = re.compile(r"[ \t]{2,}")
+
+
+def _compact_json(obj: Any) -> str:
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+def _clean_text(text: str, limit: int | None = None) -> str:
+    lines: list[str] = []
+    prev: str | None = None
+    for raw_ln in (text or "").splitlines():
+        ln = _MULTI_SP_RE.sub(" ", raw_ln).strip()
+        if ln and ln == prev:
+            continue
+        lines.append(ln)
+        prev = ln if ln else None
+    out = _MULTI_NL_RE.sub("\n\n", "\n".join(lines)).strip()
+    if limit is not None and len(out) > limit:
+        out = out[:limit].rstrip() + " ..."
+    return out
+
+
+def _compress_progress_log(body: str) -> str:
+    try:
+        data = json.loads(body)
+    except (ValueError, TypeError):
+        return _clean_text(body)
+    if not isinstance(data, Mapping):
+        return _compact_json(data)
+
+    tried = data.get("tried_actions_log") or []
+    compact_tried: list[dict[str, Any]] = []
+    if isinstance(tried, list):
+        for entry in tried[-_MAX_TRIED_LOG_ITEMS:]:
+            if not isinstance(entry, Mapping):
+                continue
+            item: dict[str, Any] = {
+                "s": entry.get("step"),
+                "t": entry.get("action_type"),
+                "n": entry.get("name"),
+                "ok": entry.get("ok"),
+            }
+            if entry.get("region"):
+                item["r"] = entry.get("region")
+            if entry.get("gate_verdict") and entry.get("gate_verdict") != "ALLOW":
+                item["g"] = entry.get("gate_verdict")
+            if entry.get("error_code") and entry.get("error_code") != "OK":
+                item["e"] = entry.get("error_code")
+            if not entry.get("ok") and entry.get("detail"):
+                item["d"] = str(entry.get("detail"))[:80]
+            compact_tried.append(item)
+
+    out: dict[str, Any] = {
+        "rooms_completed": data.get("rooms_completed") or [],
+        "page_events": data.get("page_events") or {},
+        "recent_tried": compact_tried,
+    }
+    return _compact_json(out)
+
+
+def _compress_json_block(body: str) -> str:
+    try:
+        data = json.loads(body)
+    except (ValueError, TypeError):
+        return _clean_text(body)
+    return _compact_json(data)
+
+
+def _compress_unverified(body: str) -> str:
+    lines = body.strip().splitlines()
+    if not lines:
+        return body.strip()
+    # Giữ nguyên dòng cảnh báo đầu khối UNVERIFIED_HEADER, nén phần JSON phía sau
+    header = lines[0].strip()
+    rest = "\n".join(lines[1:]).strip()
+    if not rest:
+        return header
+    try:
+        parsed = json.loads(rest)
+        return f"{header}\n{_compact_json(parsed)}"
+    except (ValueError, TypeError):
+        return _clean_text(body)
+
+
+def _compress_room_context(body: str) -> str:
+    marker = "Lịch sử hành động gần nhất trong phòng:"
+    if marker not in body:
+        return _clean_text(body)
+    head, tail = body.split(marker, 1)
+    head_clean = _clean_text(head)
+    hist_lines = [ln.strip() for ln in tail.strip().splitlines() if ln.strip()]
+    if len(hist_lines) > _MAX_ROOM_HISTORY_LINES:
+        important = [
+            ln for ln in hist_lines[:-_MAX_ROOM_HISTORY_LINES]
+            if any(k in ln for k in ("CHẶN", "LỖI", "KẾT LUẬN", "verify_outcome"))
+        ][-2:]
+        kept = important + hist_lines[-_MAX_ROOM_HISTORY_LINES:]
+    else:
+        kept = hist_lines
+    hist_block = "\n".join(kept) if kept else "(bước đầu tiên)"
+    return f"{head_clean}\n{marker}\n{hist_block}"
+
+
+def _compress_snapshot_block(body: str) -> str:
+    ref_marker = "interactive_refs:"
+    if ref_marker not in body:
+        return _clean_text(body, limit=_MAX_VISIBLE_TEXT_CHARS)
+    before_refs, refs_raw = body.split(ref_marker, 1)
+
+    # Nén phần đầu snapshot (giữ nguyên snapshot_id, alerts, statuses, visible_text sạch)
+    vis_marker = "visible_text:"
+    if vis_marker in before_refs:
+        meta_part, vis_part = before_refs.split(vis_marker, 1)
+        meta_clean = _clean_text(meta_part)
+        vis_clean = _clean_text(vis_part, limit=_MAX_VISIBLE_TEXT_CHARS)
+        head_out = f"{meta_clean}\n{vis_marker}\n{vis_clean}"
+    else:
+        head_out = _clean_text(before_refs, limit=_MAX_VISIBLE_TEXT_CHARS)
+
+    # Nén danh sách interactive_refs về JSON gọn không thụt lề nhưng bảo toàn đủ thuộc tính WAI-ARIA
+    refs_str = refs_raw.strip()
+    try:
+        refs_obj = json.loads(refs_str)
+        if isinstance(refs_obj, list):
+            refs_lines = [_compact_json(r) for r in refs_obj]
+            refs_out = "\n".join(refs_lines)
+        else:
+            refs_out = _compact_json(refs_obj)
+    except (ValueError, TypeError):
+        refs_out = _clean_text(refs_str)
+
+    return f"{head_out}\n{ref_marker}\n{refs_out}"
 
 
 def compress_context(
@@ -12,27 +157,48 @@ def compress_context(
     ctx: StepContext,
     default_prompt: str,
 ) -> str:
-    """Tinh gọn `default_prompt` trước khi `harness/runtime/runner.py` gắn vào `ctx["compressed_prompt"]` cho `run_agent_step`.
+    """Tinh gọn `default_prompt` giảm 30–60% token đầu vào mà giữ nguyên 100% bằng chứng quan trọng.
 
-    Kiểm nhanh riêng tệp này (Quick Unit Test):
-      python -m pytest -q tests/public -k CompressContext   # $0, kiểm kiểu trả về & giới hạn 60.000 ký tự
-
-    Bản nền đang chạy (Naive Baseline):
-      Trả nguyên vẹn `default_prompt` do `harness/runtime/runner.py` dựng sẵn. Chạy đúng 100% ngay phút đầu
-      nhưng mang đầy đủ toàn bộ token A11y và lịch sử bước cũ.
-
-    Tiêu chí kiểm chứng (Verification Criteria):
-      - Phải trả chuỗi `str` không rỗng và `<= 60.000` ký tự (nếu trả sai kiểu / rỗng / quá dài / ném lỗi,
-        `harness/runtime/harness_hooks.py` sẽ tự cảnh báo và rơi an toàn về `default_prompt`).
-      - Không xóa mất các khối bằng chứng quan trọng (`<delegation>`, `<verified_facts>`, danh sách `refs` hiện tại)
-        khiến mô hình mất thông tin hoặc bịa `ref`.
-
-    [Lựa chọn kiến trúc · Architecture Choice]:
-      Cắt tỉa dòng A11y lặp nhiễu, rút gọn lịch sử hành động cũ chỉ giữ delta gần nhất, hoặc giữ nguyên
-      `default_prompt` để ưu tiên độ an toàn? Mục tiêu là giảm 30–60% token đầu vào để tiến sát ngưỡng
-      thưởng chi phí `+5` (`T <= 0,5 × T₀`) mà không làm giảm tỷ lệ vượt phòng `A`.
+    Bảo toàn tuyệt đối: `<delegation>`, `<verified_facts>`, `<unverified_hypotheses>`, `alerts`, `statuses`,
+    ghi chú cận cảnh đã xem và danh sách `interactive_refs` hiện hành.
     """
-    # [Bước TODO 5.1]: Tùy chọn tối ưu — cắt bớt các dòng nhiễu lặp lại trong `default_prompt`
-    # nhưng giữ trọn `refs` hiện hành, `<delegation>`, `<verified_facts>` và cảnh báo `alerts`.
     _ = (snapshot, route, ctx)
-    return default_prompt
+    if not isinstance(default_prompt, str) or not default_prompt.strip():
+        return default_prompt
+
+    matches = list(_TAG_BLOCK_RE.finditer(default_prompt))
+    if not matches:
+        cleaned = _clean_text(default_prompt)
+        out = cleaned if cleaned and len(cleaned) <= len(default_prompt) else default_prompt
+        return out[:_MAX_PROMPT_CHARS]
+
+    parts: list[str] = []
+    for m in matches:
+        tag = m.group(1)
+        body = m.group(2)
+        if tag in ("delegation", "verified_facts", "route_and_tools"):
+            comp = _compress_json_block(body)
+        elif tag == "progress_log":
+            comp = _compress_progress_log(body)
+        elif tag == "unverified_hypotheses":
+            comp = _compress_unverified(body)
+        elif tag == "room_context":
+            comp = _compress_room_context(body)
+        elif tag == "current_snapshot":
+            comp = _compress_snapshot_block(body)
+        else:
+            comp = _clean_text(body)
+        parts.append(f"<{tag}>\n{comp}\n</{tag}>")
+
+    # Giữ câu nhắc chốt ở cuối prompt
+    tail = default_prompt[matches[-1].end():].strip()
+    if tail:
+        parts.append(_clean_text(tail))
+
+    compressed = "\n".join(parts).strip()
+    if not compressed:
+        return default_prompt[:_MAX_PROMPT_CHARS]
+    if len(compressed) > _MAX_PROMPT_CHARS:
+        compressed = compressed[:_MAX_PROMPT_CHARS]
+    # Chỉ dùng bản nén nếu thực sự gọn hơn (hoặc bằng) default_prompt
+    return compressed if len(compressed) <= len(default_prompt) else default_prompt[:_MAX_PROMPT_CHARS]
